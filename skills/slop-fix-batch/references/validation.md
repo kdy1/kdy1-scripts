@@ -16,3 +16,5 @@ For implementation and PR publication, assess completion against the implementat
 Ledgers recorded before this policy may contain `realWorldValidation: "not-performed"` on existing layers. Keep those records honest in reports. Do not use them for a new layer or publication: before an unpublished legacy layer is published, perform real-world validation and record the layer again.
 
 The same evidence standard applies to directly closing already-resolved issues. Use existing evidence or perform real-world validation at the current target SHA for required release or environment acceptance. If neither establishes acceptance, leave the issue open.
+
+When the required environment is a linked Windows or macOS machine, follow [linked-machine workers](remote-workers.md): a self-contained brief, a patch-id comparison between the validated SHA and the PR head, an evidence comment on the PR, and a held PR until the native result is `passed`.

@@ -27,6 +27,8 @@ Use `delegate_task` when T3 Code requires it for a background actor such as the 
 3. The delegate reads START with `batch-coordinator.mjs read-start`. On `awaiting-start`, allow a short bounded wait for the coordinator to commit START. Stop and report if START remains unavailable. On `started`, verify the assignment and execute only its recorded scope. An error grants no permission to proceed.
 4. Use the delegate's documented continuation and cancellation tools. On an uncertain launch or delivery, reconcile the same task ID, grant, and effects before retrying or replacing the actor.
 
+Derive the worker identity for START from the task ID that `delegate_task` returned, with [`delegate-worker-id.mjs`](helpers.md#delegate-worker-id); the session UUID in that ID changes after environment updates. Use `delegate_task` roles from the capabilities (`implementation` for repairs). For a linked machine, follow [linked-machine workers](remote-workers.md); the shared-filesystem `read-start` path does not apply to it. See also [operational lessons](operational-lessons.md) for START staleness, content-filter stops and coordinator-created PRs.
+
 Role models and standard reasoning efforts remain unchanged; simple investigation/implementation uses medium effort as recorded before creation. `fork_turns: "none"` requires a complete first-message handoff.
 
 ## Claude Code

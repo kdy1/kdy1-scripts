@@ -56,7 +56,7 @@ export function buildDiagnoseMessage(input) {
     '',
     'SETUP:',
     `1. cd ${input.checkoutPath}; git fetch origin ${pr.headBranch} ${baseBranch}`,
-    `2. git worktree add --detach ../diag-${pr.number} FETCH_HEAD (the PR head); record its SHA with git rev-parse HEAD. Run pnpm install --frozen-lockfile in it only when the commands need node_modules; add no dependencies.`,
+    `2. git worktree add --detach ../diag-${pr.number} FETCH_HEAD (the PR head), then cd ../diag-${pr.number}. A new worktree does not change your shell directory. Run every later command in that worktree and check that git rev-parse --show-toplevel prints it. Record the SHA with git rev-parse HEAD. Run pnpm install --frozen-lockfile in it only when the commands need node_modules; add no dependencies.`,
     ...(pr.headSha ? [`3. Confirm that the head SHA starts with ${pr.headSha.slice(0, 12)}; if it differs, report HEAD-MOVED with the SHA you found and stop.`] : []),
     '',
     'STEPS:',
@@ -67,7 +67,7 @@ export function buildDiagnoseMessage(input) {
   if (input.role === 'repro') lines.push(`Command: ${input.command}`, '');
   if (input.role === 'linux-validation') lines.push('Commands:', ...input.commands.map(c => `- ${c}`), '');
   lines.push(
-    'RETURN: at most 25 lines, nothing else. Line 1: `VERDICT: ' + VERDICTS[input.role] + '`. Then the tested head SHA, the exact commands that you ran with their exit codes, the key output lines (an assertion, an error or a count, at most 10 lines), the operating system and architecture, and the elapsed time. Never paste whole logs or diffs. Remove your worktree before you reply.',
+    'RETURN: at most 25 lines, nothing else. Line 1: `VERDICT: ' + VERDICTS[input.role] + '`. Then the tested head SHA, the exact commands that you ran with their exit codes, the key output lines (an assertion, an error or a count, at most 10 lines), the operating system and architecture, and the elapsed time. Never paste whole logs or diffs. Before you reply, cd back to the main checkout and remove the worktree with git worktree remove --force ../diag-' + pr.number + '.',
   );
   return lines.join('\n');
 }

@@ -23,6 +23,11 @@ test('every role renders the read-only contract, its steps and a short return fo
     assert.match(message, /at most 25 lines/);
     assert.match(message, /VERDICT:/);
     assert.match(message, /Confirm that the head SHA starts with aaaaaaaaaaaa/);
+    // A new worktree does not change the shell directory, so the brief must enter it before it records or tests anything.
+    assert.match(message, /git worktree add --detach \.\.\/diag-12 FETCH_HEAD \(the PR head\), then cd \.\.\/diag-12\./);
+    assert.match(message, /git rev-parse --show-toplevel/);
+    assert.match(message, /git worktree remove --force \.\.\/diag-12\./);
+    assert.doesNotMatch(message, /\$\{/);
   }
 });
 

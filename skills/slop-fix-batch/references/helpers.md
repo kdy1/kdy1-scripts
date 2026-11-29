@@ -36,6 +36,11 @@ node /installed/slop-fix-batch/scripts/batch-ledger.mjs resume /batch/ledger.jso
 
 `patch-id-compare.mjs <repo> <left> <right>` compares the stable `git patch-id` of two commits, or of `<base>..<rev>` ranges, and prints `equal`, both patch-ids and a reason. It exits 2 when they differ and never reports empty diffs as equal. Use it to prove that a remote validation covers a rebased PR head under [linked-machine workers](remote-workers.md#prove-that-the-validated-change-is-the-pr-change).
 
+<a id="remote-diagnostic-helper"></a>
+Remote diagnostic helper (see [diagnostic jobs](remote-workers.md#diagnostic-jobs-on-linked-machines)):
+
+- `remote-diagnose.mjs <input.json>` takes `{version:1, role, repository, checkoutPath, baseBranch?, pr:{number, headBranch, headSha?}, outPath}` plus the fields of the role: `failedChecks` and optional `command` (`ci-triage`), `command` and `repeat` from 2 to 50 (`repro`), `commands` (`linux-validation`), nothing more for `conflict-triage`. It validates the branch names (they reach a shell command), renders a self-contained read-only brief with the 25-line return format, saves `{message}` to `outPath` and prints only the path and size. It sends nothing.
+
 <a id="remote-implementation-helpers"></a>
 Remote implementation helpers (see [linked-machine workers](remote-workers.md#remote-implementation-workers)):
 

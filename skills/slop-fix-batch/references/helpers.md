@@ -36,6 +36,14 @@ node /installed/slop-fix-batch/scripts/batch-ledger.mjs resume /batch/ledger.jso
 
 `patch-id-compare.mjs <repo> <left> <right>` compares the stable `git patch-id` of two commits, or of `<base>..<rev>` ranges, and prints `equal`, both patch-ids and a reason. It exits 2 when they differ and never reports empty diffs as equal. Use it to prove that a remote validation covers a rebased PR head under [linked-machine workers](remote-workers.md#prove-that-the-validated-change-is-the-pr-change).
 
+<a id="delegation-capacity-helper"></a>
+`delegation-capacity.mjs <ledger.json> <capacity> <coordinator> <reason...>` raises the delegation capacity of a running ledger at the human's request. It builds a `delegation-capacity` event from the current revision, applies it under the ledger lock and prints the old capacity, the new capacity and the revision. It rejects a value that is not above the current capacity, a missing delegation, an empty reason and a coordinator that does not own the ledger. Capacity stays a ceiling; dispatch still follows `device-resources.mjs`.
+
+<a id="remote-diagnostic-helper"></a>
+Remote diagnostic helper (see [diagnostic jobs](remote-workers.md#diagnostic-jobs-on-linked-machines)):
+
+- `remote-diagnose.mjs <input.json>` takes `{version:1, role, repository, checkoutPath, baseBranch?, pr:{number, headBranch, headSha?}, outPath}` plus the fields of the role: `failedChecks` and optional `command` (`ci-triage`), `command` and `repeat` from 2 to 50 (`repro`), `commands` (`linux-validation`), nothing more for `conflict-triage`. It validates the branch names (they reach a shell command), renders a self-contained read-only brief with the 25-line return format, saves `{message}` to `outPath` and prints only the path and size. It sends nothing.
+
 <a id="remote-implementation-helpers"></a>
 Remote implementation helpers (see [linked-machine workers](remote-workers.md#remote-implementation-workers)):
 
@@ -156,6 +164,7 @@ The ledger stores fixed issues, issue assessments, confirmed groups, pinned stac
 | Type | Payload and gate |
 | --- | --- |
 | `delegation-enable` / `delegation-grant` / `delegation-children` / `delegation-revoke` | Coordinator-only activation, exact actor/scope grants, pre-reserved repair child allocation and evidence-backed revocation; see delegation.md |
+| `delegation-capacity` | Coordinator-only increase of the delegation capacity at the human's request: `capacity` greater than the current value and a `reason`; it moves the scheduler capacity with it and records `delegation.capacityHistory`. Run it through `delegation-capacity.mjs` |
 | `operation` | Scoped id/kind/owner/headSha with uncertain before effects; progress retains token/command boundary; verified/rejected needs explicit reconciliation evidence |
 | `assessment` | `issueKey`, `value` with classification (`already-closed`, `already-resolved`, `existing-pr`, `actionable`, `blocked`) and evidence; include acceptance, fix, estimates and blockers |
 | `groups` | Complete initial `groups` array before construction; each group has id, issues (fixed keys), requires, confirmed=true, acceptance and dependencyEvidence |

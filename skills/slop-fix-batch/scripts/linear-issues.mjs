@@ -21,6 +21,7 @@ const DETAIL = `query($id:String!){ issue(id:$id){ id identifier url title descr
   inverseRelations(first:50){ nodes { type issue { identifier url state { type } } } pageInfo { hasNextPage } }
   attachments(first:50){ nodes { title url sourceType } pageInfo { hasNextPage } } } }`;
 const COMMENTS = 'query($id:String!,$after:String){ issue(id:$id){ comments(first:100, after:$after){ nodes { id url body createdAt user { name } } pageInfo { hasNextPage endCursor } } } }';
+const TEAMS = 'query($after:String){ teams(first:100, after:$after){ nodes { id key name parent { id key name } } pageInfo { hasNextPage endCursor } } }';
 const STATES = 'query($id:String!,$after:String){ team(id:$id){ states(first:100, after:$after){ nodes { id name type } pageInfo { hasNextPage endCursor } } } }';
 const COMMENT = 'query($id:String!){ comment(id:$id){ id url body issue { id } } }';
 const STATE = 'query($id:String!){ issue(id:$id){ id identifier url state { id name type } team { id key } } }';
@@ -51,8 +52,48 @@ export function canonicalLinearIssues(input, passes) {
   return outcome('complete', { tracker: 'linear', workspace: input.workspace, query: selectionQuery(input), filter: { and: [input.filter, OPEN] }, total: issues.length, issues });
 }
 
+// A team filter by key or name selects only that team's own issues; Linear leaves out the issues of its sub-teams.
+// Collect the team conditions of a filter. `team.parent` conditions name the direct parent of the selected teams.
+const TEAM_FIELDS = ['key', 'name'], TEAM_OPERATORS = ['eq', 'eqIgnoreCase', 'in', 'inIgnoreCase'];
+export function teamConditions(filter) {
+  const teams = new Set(), parents = new Set();
+  const strings = condition => TEAM_OPERATORS.flatMap(op => [condition?.[op]].flat()).filter(v => typeof v === 'string').map(v => v.toLowerCase());
+  const visit = (node, inTeam, inParent) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) return node.forEach(n => visit(n, inTeam, inParent));
+    for (const [name, value] of Object.entries(node)) {
+      if (name === 'team') visit(value, true, false);
+      else if (inTeam && name === 'parent') visit(value, true, true);
+      else if (inTeam && TEAM_FIELDS.includes(name)) strings(value).forEach(v => (inParent ? parents : teams).add(v));
+      else visit(value, inTeam, inParent);
+    }
+  };
+  visit(filter, false, false);
+  return { teams, parents };
+}
+// Pure: sub-teams of the filter's named teams that no condition of the filter selects.
+export function uncoveredSubTeams(filter, teams) {
+  const { teams: named, parents } = teamConditions(filter), byId = new Map(teams.map(t => [t.id, t]));
+  const names = team => [team.key, team.name].map(v => v.toLowerCase());
+  const ancestors = team => { const chain = []; for (let t = team.parent && byId.get(team.parent.id); t && !chain.includes(t); t = t.parent && byId.get(t.parent.id)) chain.push(t); return chain; };
+  return teams.filter(team => {
+    const chain = ancestors(team);
+    if (!chain.some(ancestor => names(ancestor).some(v => named.has(v)))) return false;
+    const direct = chain[0];
+    return !(names(team).some(v => named.has(v)) || (direct && names(direct).some(v => parents.has(v))));
+  }).map(team => ({ key: team.key, name: team.name, parent: team.parent.key }));
+}
+
 async function collect(input, client) {
   check(input.filter && typeof input.filter === 'object' && !Array.isArray(input.filter), 'Expected a Linear IssueFilter object');
+  check([undefined, 'exclude'].includes(input.subTeams), 'subTeams must be omitted or "exclude"');
+  if (input.subTeams !== 'exclude') {
+    let teams;
+    try { teams = await client.connection(TEAMS, {}, d => d.teams); }
+    catch (e) { if (e.kind === 'auth') throw e; return incomplete(input, `Linear team lookup failed: ${e.message}`); }
+    const missing = uncoveredSubTeams(input.filter, teams);
+    if (missing.length) return { ...incomplete(input, `The filter names a team with sub-teams but does not select their issues: ${missing.map(t => t.key).join(', ')}. Select the whole team tree, for example {"or":[{"team":{"key":{"eq":"<team>"}}},{"team":{"parent":{"key":{"eq":"<team>"}}}}]}, or set "subTeams":"exclude" when the human asked for the named team alone`), subTeams: missing };
+  }
   // The coordinator owns filter interpretation; the helper only adds the open-state condition.
   const filter = { and: [input.filter, OPEN] }, passes = [];
   for (let pass = 0; pass < 2; pass++) {

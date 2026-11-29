@@ -6,7 +6,9 @@ import { check, cli, nonempty } from './helper-common.mjs';
 // derive the identity from the task ID of the delegate that was just created.
 export function delegateWorkerId(taskId) {
   nonempty(taskId, 'task ID');
-  check(/^command:mcp:[0-9a-f-]{36}:delegate-task:[A-Za-z0-9._-]+$/i.test(taskId), 'Unrecognized delegate task ID');
+  // Local delegates return `command:mcp:<session>:delegate-task:<clientRequestId>`; a remote machine's thread can return another
+  // opaque form such as `mcp:launch:<id>`. Accept any identifier without whitespace or path characters and keep it verbatim.
+  check(/^[A-Za-z0-9][A-Za-z0-9:._%-]*$/.test(taskId), 'Unrecognized delegate task ID');
   return `node:delegated-task:${encodeURIComponent(taskId)}`;
 }
 

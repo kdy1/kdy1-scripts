@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { initialize, applyEvent } from './batch-ledger.mjs';
 import { readJson, save } from './helper-common.mjs';
 import { observe, completeInvestigation, dispatch, readStart, waitPolicy } from './batch-coordinator.mjs';
+import { buildRemoteHandoff } from './remote-handoff.mjs';
 const sha = 'a'.repeat(40), issue = { key: 'github.com/o/r/1', url: 'https://github.com/o/r/issues/1', canonicalOrder: 0 };
 const at = '2026-10-12T00:00:00Z';
 function fixture(fn) {
@@ -281,4 +282,19 @@ test('terminal inventory cannot stand in for fixed issue accounting', () => fixt
   l.assessments[issue.key] = { classification: 'already-closed', evidence: 'Tracker verified' };
   save(path, l);
   assert.deepEqual(observe(input).next, { status: 'terminal-candidate', action: 'verify-accounting' });
+}));
+
+test('a committed START becomes a remote message that pins the starting SHA and the return contract', () => fixture(({ dir, path }) => {
+  const p = preparation(path);
+  const prepared = dispatch('prepare', p);
+  const input = { version: 1, ledgerPath: path, assignmentId: 'a', repository: 'github.com/o/r', outPath: join(dir, 'remote.json') };
+  assert.throws(() => buildRemoteHandoff(input), /START requires|not committed|awaiting/i);
+  dispatch('start', start(p, prepared));
+  const l = readJson(path); l.assignments.a.groupId = 'g-remote'; save(path, l);
+  const result = buildRemoteHandoff(input);
+  assert.equal(result.worker, 'worker-a');
+  const { message } = readJson(input.outPath);
+  assert.match(message, new RegExp(`exact commit ${sha}`));
+  assert.match(message, /group.*g-remote|"g-remote"/);
+  assert.match(message, /--- Handoff ---/);
 }));

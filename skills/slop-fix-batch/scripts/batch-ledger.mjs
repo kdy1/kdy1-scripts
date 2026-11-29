@@ -148,6 +148,17 @@ export function applyEvent(ledger, event, owner) {
       check(Number.isSafeInteger(event.capacity) && event.capacity > 0, 'Missing actual runtime capacity');
       check(!ledger.scheduler || ledger.scheduler.capacity === event.capacity, 'Capacity differs from scheduler');
       next.delegation = { version: 1, capacity: event.capacity, grants: {}, receipts: {}, activationEvidence: event.evidence }; break;
+    case 'delegation-capacity': {
+      // A coordinator-only increase at the human's request. The scheduler capacity must move with it, so both change in one event.
+      check(ledger.delegation, 'Delegation is not enabled');
+      check(Number.isSafeInteger(event.capacity) && event.capacity > ledger.delegation.capacity, 'Delegation capacity can only increase');
+      nonempty(event.reason, 'capacity change reason');
+      check(!ledger.scheduler || ledger.scheduler.capacity === ledger.delegation.capacity, 'Capacity differs from scheduler');
+      next.delegation.capacityHistory = [...(ledger.delegation.capacityHistory ?? []), { at: event.at, from: ledger.delegation.capacity, to: event.capacity, reason: event.reason }];
+      next.delegation.capacity = event.capacity;
+      if (next.scheduler) next.scheduler.capacity = event.capacity;
+      break;
+    }
     case 'delegation-grant':
       safeId(event.value?.id); grantDelegation(next, event.value); break;
     case 'delegation-children': {

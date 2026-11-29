@@ -174,6 +174,10 @@ prerequisite commits are not this group's commit range. Send its path, completio
 identities and new changes/blockers; do not resend investigation or check logs.
 ```
 
+### Remote implementation worker
+
+For an implementation worker on a linked machine, send the START text from `remote-handoff.mjs` instead of the plain rendered handoff. Its contract overrides the coordinator paths in the implementation handoff above and requires a `slop-fix-result` block and the commits as a `slop-fix-mailbox` block. Follow [linked-machine workers](remote-workers.md#remote-implementation-workers).
+
 ## Stack execution assignment
 
 Use render-handoff role `stack-execution` with prepare/start, not a nested publication child. The coordinator reserves one publication-lane job for a checked group, records actual worker/checkout/startSha and the root-confirmed implementation handoff, then grants the exact stack/group and generation before START. Include all [delegation assignment fields](delegation.md#activate-allocate-and-start), original authorization, group issue URLs/acceptance, prerequisite checks, diff/template/disclosures and helper/state paths. The actor may execute the entire integration-to-verified-prefix tail under that grant. It uses batch-stack steps, invokes $create-pr and $write-ste directly, attaches each PR, submits only scoped events and returns blockers/known effects promptly. Source adaptation is limited to in-scope conflict resolution with affected checks. It cannot change group/stack membership, allocate children, close issues, merge or register maintenance.

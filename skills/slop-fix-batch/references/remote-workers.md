@@ -51,6 +51,15 @@ A linked machine can run an implementation group when the group needs that machi
 
 If a repair or rebase later changes the PR head, the same equality rule applies: [compare patch-ids](#prove-that-the-validated-change-is-the-pr-change) and repeat the validation on the machine when the change differs.
 
+### Observed on a real round trip
+
+A probe on a macOS and a Windows machine passed the whole procedure with patch-ids that matched after import. Plan for these observations:
+
+- A remote `delegate_task` already returns the worker identity in final form (`node:delegated-task:…remote-delegate…`). Pass it to `start` unchanged; `delegate-worker-id.mjs` keeps such an identity verbatim.
+- The remote worker keeps its own commit author (a human or placeholder). The import replaces author and committer, but it keeps message trailers such as `Co-Authored-By` lines for AI attribution. Review trailers before publication when the batch forbids a human co-author.
+- A fresh worktree on the remote machine can lack the repository's Git-hook binaries. The worker installs the pinned dependencies without lifecycle scripts, runs the hooks and reports it in `checks`. It never bypasses the hooks.
+- On Windows keep the committed line endings as LF (`core.autocrlf false` in the worker's worktree); otherwise the patch-id differs from what the coordinator computes.
+
 ### Capacity and machines
 
 - Every remote worker occupies a ledger slot like a local worker. `device-resources.mjs` measures only the coordinator device, so a remote worker does not count against its CPU or memory. Ask the human for a per-machine limit, and when none is given run at most one implementation worker on each linked Windows or macOS device, because those devices also serve native verification.

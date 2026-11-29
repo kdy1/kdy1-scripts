@@ -11,8 +11,13 @@ test('worker identity percent-encodes the whole delegate task ID', () => {
 });
 
 test('malformed task IDs and session IDs fail', () => {
-  assert.throws(() => delegateWorkerId('batch1-impl'), /Unrecognized/);
+  assert.throws(() => delegateWorkerId('has space'), /Unrecognized/);
+  assert.throws(() => delegateWorkerId('a/b'), /Unrecognized/);
   assert.throws(() => delegateWorkerId(''), /task ID/);
   assert.throws(() => delegateTaskId('not-a-uuid', 'batch1-x'), /session ID/);
   assert.throws(() => delegateTaskId(session, 'a b'), /client request ID/);
+});
+
+test('a remote machine thread ID is encoded verbatim', () => {
+  assert.equal(delegateWorkerId('mcp:launch:940e1c60-aaaa'), 'node:delegated-task:mcp%3Alaunch%3A940e1c60-aaaa');
 });

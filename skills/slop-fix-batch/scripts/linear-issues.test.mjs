@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { run, canonicalLinearIssues, OPEN } from './linear-issues.mjs';
+import { run, canonicalLinearIssues, teamConditions, uncoveredSubTeams, OPEN } from './linear-issues.mjs';
 
 const KEY = 'lin_api_' + 'x'.repeat(40);
 const env = { LINEAR_API_KEY: KEY };
@@ -14,7 +14,7 @@ const TODO = { id: uuid(902), name: 'Todo', type: 'unstarted' };
 // A fake Linear GraphQL endpoint that routes on the query text.
 class FakeLinear {
   constructor({ workspace = 'acme', count = 2 } = {}) {
-    this.workspace = workspace; this.calls = []; this.comments = new Map(); this.states = [DONE, TODO];
+    this.workspace = workspace; this.calls = []; this.teams = [{ id: uuid(100), key: 'ENG', name: 'Engineering', parent: null }]; this.comments = new Map(); this.states = [DONE, TODO];
     this.issues = Array.from({ length: count }, (_, i) => ({ id: uuid(i + 1), identifier: `ENG-${i + 1}`, url: `https://linear.app/acme/issue/ENG-${i + 1}/slug`, title: `Issue ${i + 1}`,
       description: 'body', state: { ...TODO }, team: { id: uuid(100), key: 'ENG' } }));
   }
@@ -24,9 +24,10 @@ class FakeLinear {
     const missing = what => ({ ok: true, status: 200, json: async () => ({ errors: [{ message: `Entity not found: ${what}` }] }) });
     const { query, variables: v } = JSON.parse(options.body);
     assert.equal(options.headers.Authorization, KEY);
-    const op = ['viewer', 'commentCreate', 'issueUpdate', 'issues(first:100', 'comments(first:100', 'states(first:100', 'comment(id', 'description', 'issue(id'].find(name => query.includes(name));
+    const op = ['teams(first:100', 'viewer', 'commentCreate', 'issueUpdate', 'issues(first:100', 'comments(first:100', 'states(first:100', 'comment(id', 'description', 'issue(id'].find(name => query.includes(name));
     this.calls.push({ op, v });
     if (this.failOn === op) { this.failOn = null; this.afterFail?.(v); throw new TypeError('fetch failed'); }
+    if (op === 'teams(first:100') return ok({ teams: { nodes: this.teams, pageInfo: { hasNextPage: false } } });
     if (op === 'viewer') return ok({ viewer: { id: uuid(500), name: 'Tester', email: 't@example.invalid', active: true }, organization: { id: uuid(501), urlKey: this.workspace, name: 'Acme' } });
     if (op === 'issues(first:100') {
       assert.deepEqual(v.filter.and[1], OPEN);
@@ -131,3 +132,38 @@ test('close needs an explicit completed state when the team has several', () => 
   assert.equal((await run('close', { ...input, stateId: shipped.id }, { env, fetch: fake.fetch })).closure.stateName, 'Shipped');
   assert.equal((await run('close', { ...input, commentId: uuid(821), identifier: 'ENG-2', stateId: TODO.id }, { env, fetch: fake.fetch })).status, 'blocked');
 }));
+
+const TEAMS = [{ id: uuid(100), key: 'ENG', name: 'Engineering', parent: null }, { id: uuid(101), key: 'AI', name: 'AI', parent: { id: uuid(100), key: 'ENG', name: 'Engineering' } },
+  { id: uuid(102), key: 'BOT', name: 'Bots', parent: { id: uuid(101), key: 'AI', name: 'AI' } }, { id: uuid(103), key: 'OPS', name: 'Operations', parent: null }];
+const tree = { or: [{ team: { key: { eq: 'ENG' } } }, { team: { parent: { key: { eq: 'ENG' } } } }] };
+
+test('a team key or name filter leaves out sub-team issues, so the filter must select the team tree', () => {
+  assert.deepEqual(uncoveredSubTeams({ team: { key: { eq: 'ENG' } } }, TEAMS).map(t => t.key), ['AI', 'BOT']);
+  assert.deepEqual(uncoveredSubTeams({ team: { name: { eqIgnoreCase: 'engineering' } } }, TEAMS).map(t => t.key), ['AI', 'BOT']);
+  assert.deepEqual(uncoveredSubTeams({ team: { key: { in: ['ENG', 'OPS'] } } }, TEAMS).map(t => t.key), ['AI', 'BOT']);
+  assert.deepEqual(uncoveredSubTeams({ and: [{ team: { key: { eq: 'ENG' } } }, { labels: { some: { name: { eq: 'Bug' } } } }] }, TEAMS).map(t => t.key), ['AI', 'BOT']);
+  assert.deepEqual(uncoveredSubTeams({ team: { key: { eq: 'OPS' } } }, TEAMS), []);
+  assert.deepEqual(uncoveredSubTeams({ labels: { some: { name: { eq: 'Bug' } } } }, TEAMS), []);
+});
+
+test('sub-teams count as selected when the filter names them or their parent', () => {
+  assert.deepEqual(uncoveredSubTeams(tree, TEAMS).map(t => t.key), ['BOT']);
+  assert.deepEqual(uncoveredSubTeams({ or: [...tree.or, { team: { parent: { key: { eq: 'AI' } } } }] }, TEAMS), []);
+  assert.deepEqual(uncoveredSubTeams({ or: [{ team: { key: { in: ['ENG', 'AI', 'BOT'] } } }] }, TEAMS), []);
+  assert.deepEqual(uncoveredSubTeams({ team: { key: { nin: ['ENG'] } } }, TEAMS), []);
+  assert.deepEqual([...teamConditions(tree).teams], ['eng']);
+  assert.deepEqual([...teamConditions(tree).parents], ['eng']);
+});
+
+test('collect blocks a team filter that omits sub-teams unless the human asked for the team alone', async () => {
+  const fake = new FakeLinear();
+  fake.teams = TEAMS.slice(0, 2);
+  const blocked = await run('collect', { version: 1, workspace: 'acme', filter }, { env, fetch: fake.fetch });
+  assert.equal(blocked.status, 'blocked'); assert.equal(blocked.complete, false); assert.deepEqual(blocked.subTeams.map(t => t.key), ['AI']);
+  assert.match(blocked.reason, /sub-teams.*AI/); assert.equal(fake.calls.some(c => c.op === 'issues(first:100'), false);
+  const whole = await run('collect', { version: 1, workspace: 'acme', filter: { and: [tree] } }, { env, fetch: fake.fetch });
+  assert.equal(whole.status, 'complete');
+  const alone = await run('collect', { version: 1, workspace: 'acme', filter, subTeams: 'exclude' }, { env, fetch: new FakeLinear().fetch });
+  assert.equal(alone.status, 'complete');
+  await assert.rejects(run('collect', { version: 1, workspace: 'acme', filter, subTeams: 'include' }, { env, fetch: fake.fetch }), /subTeams/);
+});

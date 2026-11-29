@@ -21,3 +21,8 @@ test('malformed task IDs and session IDs fail', () => {
 test('a remote machine thread ID is encoded verbatim', () => {
   assert.equal(delegateWorkerId('mcp:launch:940e1c60-aaaa'), 'node:delegated-task:mcp%3Alaunch%3A940e1c60-aaaa');
 });
+
+test('an identity that a remote delegate already returned in final form is kept verbatim', () => {
+  const id = 'node:delegated-task:command%3Amcp%3Af22a4687-bd42-4c75-b20a-88d5ae8702fd%3Aremote-delegate%3Aroundtrip-mac-1';
+  assert.equal(delegateWorkerId(id), id);
+});

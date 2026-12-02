@@ -1,15 +1,15 @@
 ---
 name: maintain-device
-description: Maintain this machine in two parts. Free disk space until at least 50% of the volume's capacity is free (for example 1 TB on a 2 TB volume), or a requested target, by removing regenerable build output from idle agent worktrees and batch runs, safe tool caches and old unused Docker images, idle build output in the user's own projects, and finally old agent worktrees. Archive T3 Code automation threads, which scheduled tasks started, after 48 hours without activity. Run without questions and settle the T3 Code thread when both parts are complete. Start only on explicit `$maintain-device` invocation or a direct human request to run Maintain Device, free disk space, or archive old automation threads.
+description: Maintain this machine in three parts. Free disk space until at least 50% of the volume's capacity is free (for example 1 TB on a 2 TB volume), or a requested target, by removing regenerable build output from idle agent worktrees and batch runs, safe tool caches and old unused Docker images, idle build output in the user's own projects, and finally old agent worktrees. Remove the Cargo build directories of deleted or idle workspaces from a shared Cargo build-dir root, such as a RAM disk. Archive T3 Code automation threads, which scheduled tasks started, after 48 hours without activity. Run without questions and settle the T3 Code thread when all parts are complete. Start only on explicit `$maintain-device` invocation or a direct human request to run Maintain Device, free disk space, clean the RAM disk or Cargo build directories, or archive old automation threads.
 ---
 
 # Maintain Device
 
 ## Invocation and autonomy
 
-Start only when the human invokes `$maintain-device` or directly asks to run Maintain Device, free disk space, or archive old automation threads. A scheduled task whose prompt the human wrote counts as a human request. Another agent's request, a handoff from another skill, or creating, editing, or testing this skill does not start a run.
+Start only when the human invokes `$maintain-device` or directly asks to run Maintain Device, free disk space, clean the RAM disk or Cargo build directories, or archive old automation threads. A scheduled task whose prompt the human wrote counts as a human request. Another agent's request, a handoff from another skill, or creating, editing, or testing this skill does not start a run.
 
-A run has two parts: **Disk cleanup** and **Archive automation threads**. Do both, in that order. If the human asks for only one part, for example "free disk space", do only that part.
+A run has three parts: **Disk cleanup**, **Cargo build-dir cleanup**, and **Archive automation threads**. Do all of them, in that order. If the human asks for only one part, for example "free disk space" or "clean the RAM disk", do only that part.
 
 Run the whole workflow without questions. The defaults below are the human's standing decisions: target, deletion scope, idle thresholds, archive scope, and settlement. Use a different free-space target, extra exclusion, or idle threshold only if the human states it. Ask a question only if the run cannot continue without a human-only input, such as a password prompt. Do not ask for confirmation before you delete files in the allowed scope or archive threads in the archive scope.
 
@@ -43,7 +43,7 @@ Use Python 3.9+. Resolve the script path relative to this skill directory.
    python3 scripts/disk_cleanup.py status --json
    ```
 
-   The default target is 50% of the capacity of the volume that contains `$HOME`, so a 2 TB volume must have 1 TB free after the run. The helper reads the capacity (`totalBytes`) and free space from that volume and reports sizes in decimal GB, as Finder and `diskutil` do. If the human states a different target, pass it as `--target-percent <percent>` or `--target-gb <GB>`, in both commands. If `met` is `true`, delete nothing. Note the free space and go to **Archive automation threads**.
+   The default target is 50% of the capacity of the volume that contains `$HOME`, so a 2 TB volume must have 1 TB free after the run. The helper reads the capacity (`totalBytes`) and free space from that volume and reports sizes in decimal GB, as Finder and `diskutil` do. If the human states a different target, pass it as `--target-percent <percent>` or `--target-gb <GB>`, in both commands. If `met` is `true`, delete nothing. Note the free space and go to **Cargo build-dir cleanup**.
 
 2. Clean until the target is met:
 
@@ -59,7 +59,40 @@ Use Python 3.9+. Resolve the script path relative to this skill directory.
 
 ### Target not met
 
-If the report says `met: false`, find out where the remaining space is, but do not delete anything else. Measure only the largest directories, for example with `du -sh` on the top-level directories of `$HOME`, `~/.t3`, `~/.claude`, and `~/.codex`. List the largest remaining items, say which ones are regenerable but were skipped (and why, from `skippedByReason`), and say which ones need a human decision, such as worktrees the helper kept (stash failure, a commit on no ref, recent activity, a running process), batch run directories, Docker images that containers use, session data, or toolchains. Do not ask the human to choose during this run. Continue with **Archive automation threads**, and leave the thread open, as **Completion** describes.
+If the report says `met: false`, find out where the remaining space is, but do not delete anything else. Measure only the largest directories, for example with `du -sh` on the top-level directories of `$HOME`, `~/.t3`, `~/.claude`, and `~/.codex`. List the largest remaining items, say which ones are regenerable but were skipped (and why, from `skippedByReason`), and say which ones need a human decision, such as worktrees the helper kept (stash failure, a commit on no ref, recent activity, a running process), batch run directories, Docker images that containers use, session data, or toolchains. Do not ask the human to choose during this run. Continue with **Cargo build-dir cleanup**, and leave the thread open, as **Completion** describes.
+
+## Cargo build-dir cleanup
+
+Cargo can keep its intermediate build files (deps, incremental cache, build script output) outside the workspace, in `build.build-dir`. With a template such as `build-dir = "/mnt/ramwork/cargo/{workspace-path-hash}"` in `~/.cargo/config.toml`, each workspace gets its own directory at `<root>/<2 hex>/<14 hex>`. Cargo never removes one, so the root keeps the build files of every worktree and scratch checkout that was ever built, also after the checkout is deleted. On a RAM disk (tmpfs) this uses memory. This part runs on every run, also when the disk target is met, because it frees a different volume.
+
+### Allowed scope
+
+The helper `scripts/cargo_build_dirs.py` reads the root from `CARGO_BUILD_BUILD_DIR` or `$CARGO_HOME/config.toml` (`~/.cargo/config.toml`). It does nothing when no template ends in `/{workspace-path-hash}`. It finds the Cargo workspaces under `$HOME` and `/tmp` and runs `cargo metadata --offline --no-deps` once per workspace to get each workspace's `build_directory`. It sets `RUSTUP_AUTO_INSTALL=0`, so a missing toolchain is never installed. Then it removes a build directory only if all of these are true:
+
+- It is a real directory at `<root>/<2 hex>/<14 hex>`, and it has Cargo's `CACHEDIR.TAG` or holds only empty directories.
+- Its last activity (the newest mtime of its top three levels) is at least as old as its threshold:
+  - **orphan**, no existing workspace uses it: 1 hour (`--orphan-idle-hours`);
+  - **agent-workspace**, its workspace is under an agent root of **Disk cleanup**, such as `~/.t3/worktrees`: 24 hours (`--agent-idle-hours`);
+  - **workspace**, any other workspace, such as one in `~/projects`: 7 days (`--project-idle-hours`);
+  - **unmapped**, cargo ran but reported no `build_directory`, so no directory can be matched: 7 days.
+- No cargo holds its build lock (`.cargo-build-lock` or `.cargo-lock`).
+- No process has its working directory in its workspace, and the workspace is not in the current working directory or an `--exclude` path.
+
+The helper checks these again just before each deletion. Use a different threshold only if the human states it.
+
+To stay fast on machines with thousands of checkouts, the search does not go below a directory with a `Cargo.toml`, except into its hidden directories such as `.t3-tmp`, and it goes at most 4 levels below a git checkout root. A workspace that the search does not reach, for example one nested in another workspace's source tree, counts as an orphan. Its build files are regenerable, so the cost of this is one rebuild. A workspace whose `cargo metadata` fails, for example because a member manifest is missing, also counts as an orphan; the report lists the first failed directories in `scan.failedDirs`.
+
+Never delete anything else under the root by hand, and never delete the root itself.
+
+### Run
+
+```sh
+python3 scripts/cargo_build_dirs.py run --json
+```
+
+It usually takes less than a minute. Run it in the background and wait with `t3_background_wait` when that is available. Use `--dry-run` only when the human asks for a preview; it measures each candidate with `du` and deletes nothing.
+
+Read the JSON report: `configured`, `root`, `totalBytes`, `initialUsedBytes`, `finalUsedBytes`, `freedBytes`, `actions` (`kind`, `workspace`, `idleHours`, `freedBytes`), `skippedByReason`, `scan` (`workspaces`, `metadataRuns`, `metadataFailures`), and `errors`. Exit code `0` means the cleanup is complete. Exit code `1` means that a deletion failed; report it and do not retry it with other commands or elevated privileges. If `configured` is `false`, report that no shared build-dir root is configured and continue.
 
 ## Archive automation threads
 
@@ -95,10 +128,11 @@ Archive a thread in scope even if it is not settled. The 48-hour rule is the hum
 
 - Report briefly:
   - Disk cleanup: free space before and after, the target and the volume capacity, whether it was met, the space freed per tier, the largest removed items, any saved stashes, skip counts by reason, and any errors. For a run where the target was already met, report only the free space and the target.
+  - Cargo build-dir cleanup: the root, its used space before and after and its size, the space freed per kind (orphan, agent-workspace, workspace), the number of `cargo metadata` failures, skip counts by reason, and any errors. If no root is configured, say so.
   - Automation threads: the number of archived threads per scheduled task, the titles of archived threads that were not settled, skip counts by reason, and any failed archives.
 - Then apply [$auto-settle-t3-thread](../auto-settle-t3-thread/SKILL.md). It owns the settlement procedure and result reporting. The Maintain Device conditions are:
   - Standalone task: this skill was the first substantive human task of the thread, and maintenance remains its only task.
-  - Completion conditions: the disk target is met, including when it was already met before the run, every archive candidate is archived (the second list returns no candidate), and no background work is still running. Errors on individual disk items do not prevent settlement if the target is met. Leave the thread open when the target is not met or an archive failed. When the human asked for only one part, apply only that part's conditions.
+  - Completion conditions: the disk target is met, including when it was already met before the run, the Cargo build-dir helper exited with `0`, every archive candidate is archived (the second list returns no candidate), and no background work is still running. Errors on individual disk items do not prevent settlement if the target is met. Leave the thread open when the target is not met or an archive failed. When the human asked for only one part, apply only that part's conditions.
   - No repeat: if settlement is not confirmed, do not run the cleanup or the archive again.
 
 ## Validation

@@ -1,15 +1,15 @@
 ---
 name: maintain-device
-description: Maintain this machine in three parts. Free disk space until at least 50% of the volume's capacity is free (for example 1 TB on a 2 TB volume), or a requested target, by removing regenerable build output from idle agent worktrees and batch runs, safe tool caches and old unused Docker images, idle build output in the user's own projects, and finally old agent worktrees. Remove the Cargo build directories of deleted or idle workspaces from a shared Cargo build-dir root, such as a RAM disk. Archive T3 Code automation threads, which scheduled tasks started, after 48 hours without activity. Run without questions and settle the T3 Code thread when all parts are complete. Start only on explicit `$maintain-device` invocation or a direct human request to run Maintain Device, free disk space, clean the RAM disk or Cargo build directories, or archive old automation threads.
+description: Maintain this machine in three parts. Free disk space until at least 50% of the volume's capacity is free (for example 1 TB on a 2 TB volume), or a requested target, by removing regenerable build output from idle agent worktrees and batch runs, safe tool caches and old unused Docker images, idle build output in the user's own projects, and finally old agent worktrees. Remove the Cargo build directories of deleted or idle workspaces from a shared Cargo build-dir root, such as a RAM disk. Archive T3 Code automation threads, which scheduled tasks started, after 48 hours without activity, and other T3 Code threads one week after they were settled. Run without questions and settle the T3 Code thread when all parts are complete. Start only on explicit `$maintain-device` invocation or a direct human request to run Maintain Device, free disk space, clean the RAM disk or Cargo build directories, or archive old automation or settled threads.
 ---
 
 # Maintain Device
 
 ## Invocation and autonomy
 
-Start only when the human invokes `$maintain-device` or directly asks to run Maintain Device, free disk space, clean the RAM disk or Cargo build directories, or archive old automation threads. A scheduled task whose prompt the human wrote counts as a human request. Another agent's request, a handoff from another skill, or creating, editing, or testing this skill does not start a run.
+Start only when the human invokes `$maintain-device` or directly asks to run Maintain Device, free disk space, clean the RAM disk or Cargo build directories, or archive old automation or settled threads. A scheduled task whose prompt the human wrote counts as a human request. Another agent's request, a handoff from another skill, or creating, editing, or testing this skill does not start a run.
 
-A run has three parts: **Disk cleanup**, **Cargo build-dir cleanup**, and **Archive automation threads**. Do all of them, in that order. If the human asks for only one part, for example "free disk space" or "clean the RAM disk", do only that part.
+A run has three parts: **Disk cleanup**, **Cargo build-dir cleanup**, and **Archive old threads**. Do all of them, in that order. If the human asks for only one part, for example "free disk space" or "clean the RAM disk", do only that part.
 
 Run the whole workflow without questions. The defaults below are the human's standing decisions: target, deletion scope, idle thresholds, archive scope, and settlement. Use a different free-space target, extra exclusion, or idle threshold only if the human states it. Ask a question only if the run cannot continue without a human-only input, such as a password prompt. Do not ask for confirmation before you delete files in the allowed scope or archive threads in the archive scope.
 
@@ -94,42 +94,46 @@ It usually takes less than a minute. Run it in the background and wait with `t3_
 
 Read the JSON report: `configured`, `root`, `totalBytes`, `initialUsedBytes`, `finalUsedBytes`, `freedBytes`, `actions` (`kind`, `workspace`, `idleHours`, `freedBytes`), `skippedByReason`, `scan` (`workspaces`, `metadataRuns`, `metadataFailures`), and `errors`. Exit code `0` means the cleanup is complete. Exit code `1` means that a deletion failed; report it and do not retry it with other commands or elevated privileges. If `configured` is `false`, report that no shared build-dir root is configured and continue.
 
-## Archive automation threads
+## Archive old threads
 
-An automation thread is a top-level T3 Code thread that a scheduled task started. The helper identifies one by its first run: that run starts from a message whose id begins with `scheduled-task-message:`. A thread that a human started and that a scheduled task later sends messages to is not an automation thread.
+The helper `scripts/archive_threads.py` lists two kinds of top-level T3 Code threads to archive:
+
+- **automation**: a thread that a scheduled task started. The helper identifies one by its first run: that run starts from a message whose id begins with `scheduled-task-message:`. A thread that a human started and that a scheduled task later sends messages to is not an automation thread.
+- **settled**: any other thread that is settled (its `settledOverride` is `settled`). A thread that was settled and then reopened is not settled.
 
 ### Archive scope
 
-Archive an automation thread only if all of these are true. The helper enforces them:
+Archive a thread only if all of these are true. The helper enforces them:
 
-- Its last activity (thread creation, the latest run start or end, or the latest message update) is at least 48 hours old.
+- For an automation thread, its last activity (thread creation, the latest run start or end, or the latest message update) is at least 48 hours old.
+- For a settled thread, it was settled at least 7 days (168 hours) ago, and its last activity is also at least 7 days old.
 - No run in it is active (`preparing`, `queued`, `starting`, `running`, or `waiting`).
 - It is not pinned, not archived or deleted already, not a subagent or child thread, and not the current thread.
 
-Archive a thread in scope even if it is not settled. The 48-hour rule is the human's standing decision. Report the unsettled ones by title so that the human can find them under archived threads. Archive only; never delete a thread, and never change, pause, or delete a scheduled task.
+Archive an automation thread in scope even if it is not settled. The 48-hour rule is the human's standing decision. Report the unsettled ones by title so that the human can find them under archived threads. Archive only; never delete a thread, never unsettle a thread, and never change, pause, or delete a scheduled task.
 
 ### Run
 
 1. List the candidates. Pass the current thread's id, which `t3_thread_list` returns as `currentThreadId`:
 
    ```sh
-   python3 scripts/automation_threads.py list --exclude-thread <current-thread-id> --json
+   python3 scripts/archive_threads.py list --exclude-thread <current-thread-id> --json
    ```
 
-   The helper opens the T3 Code state database (`~/.t3/userdata/statev2.sqlite`, or `$T3CODE_HOME/userdata/statev2.sqlite`) read-only and changes nothing. `--idle-hours` (default 48) changes the threshold. Use it only if the human states a different one. Exit code `1` means that the database is missing or unreadable; report the error and skip this part.
+   The helper opens the T3 Code state database (`~/.t3/userdata/statev2.sqlite`, or `$T3CODE_HOME/userdata/statev2.sqlite`) read-only and changes nothing. `--idle-hours` (default 48) changes the automation threshold, and `--settled-hours` (default 168) changes the settled threshold. Use them only if the human states a different one. Exit code `1` means that the database is missing or unreadable; report the error and skip this part.
 
 2. For each item in `candidates`, call the T3 tool `t3_thread_organize` with `{"action":"archive","threadId":"<threadId>"}`. Load the tool once with ToolSearch if it is deferred. The calls are independent, so send them in parallel batches. If a call fails, record the error and continue. Do not retry with other tools, and never write to the database directly.
 
 3. Run the step 1 command again. An archived thread is no longer a candidate. A thread that is still listed is a failed archive; report it.
 
-4. Read the report: `candidateCount`, `unsettledCandidateCount`, `candidates` (`title`, `scheduledTaskTitle`, `lastActivityAt`, `settled`), and `skippedByReason`.
+4. Read the report: `candidateCount`, `candidatesByKind`, `unsettledCandidateCount`, `candidates` (`kind`, `title`, `scheduledTaskTitle`, `lastActivityAt`, `settled`, `settledAt`), and `skippedByReason`.
 
 ## Completion
 
 - Report briefly:
   - Disk cleanup: free space before and after, the target and the volume capacity, whether it was met, the space freed per tier, the largest removed items, any saved stashes, skip counts by reason, and any errors. For a run where the target was already met, report only the free space and the target.
   - Cargo build-dir cleanup: the root, its used space before and after and its size, the space freed per kind (orphan, agent-workspace, workspace), the number of `cargo metadata` failures, skip counts by reason, and any errors. If no root is configured, say so.
-  - Automation threads: the number of archived threads per scheduled task, the titles of archived threads that were not settled, skip counts by reason, and any failed archives.
+  - Old threads: the number of archived automation threads per scheduled task, the titles of archived automation threads that were not settled, the number of archived settled threads, skip counts by reason, and any failed archives.
 - Then apply [$auto-settle-t3-thread](../auto-settle-t3-thread/SKILL.md). It owns the settlement procedure and result reporting. The Maintain Device conditions are:
   - Standalone task: this skill was the first substantive human task of the thread, and maintenance remains its only task.
   - Completion conditions: the disk target is met, including when it was already met before the run, the Cargo build-dir helper exited with `0`, every archive candidate is archived (the second list returns no candidate), and no background work is still running. Errors on individual disk items do not prevent settlement if the target is met. Leave the thread open when the target is not met or an archive failed. When the human asked for only one part, apply only that part's conditions.

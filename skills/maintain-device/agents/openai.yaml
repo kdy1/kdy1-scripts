@@ -1,7 +1,7 @@
 interface:
   display_name: "Maintain Device"
-  short_description: "Free half of the disk, clean shared Cargo build dirs, and archive idle automation threads"
-  default_prompt: "Use $maintain-device to free disk space until at least 50% of the volume capacity is free, removing only regenerable build output, caches, old unused Docker images, and old agent worktrees, to remove the Cargo build directories of deleted or idle workspaces from a shared build-dir root such as a RAM disk, and to archive T3 Code automation threads idle for at least 48 hours, without asking questions, and settle the thread when all parts are complete."
+  short_description: "Free half of the disk, clean shared Cargo build dirs, and archive idle automation and old settled threads"
+  default_prompt: "Use $maintain-device to free disk space until at least 50% of the volume capacity is free, removing only regenerable build output, caches, old unused Docker images, and old agent worktrees, to remove the Cargo build directories of deleted or idle workspaces from a shared build-dir root such as a RAM disk, to archive T3 Code automation threads idle for at least 48 hours, and to archive other T3 Code threads settled at least one week ago, without asking questions, and settle the thread when all parts are complete."
 
 policy:
   allow_implicit_invocation: false

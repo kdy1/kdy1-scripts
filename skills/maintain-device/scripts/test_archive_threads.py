@@ -6,12 +6,13 @@ import sqlite3
 import tempfile
 import unittest
 
-import automation_threads as threads
+import archive_threads as threads
 
 
 NOW = threads.parse_time("2026-11-19T00:00:00Z")
 OLD = "2026-11-10T00:00:00Z"
 RECENT = "2026-11-18T12:00:00Z"
+THIS_WEEK = "2026-11-14T00:00:00Z"
 TASK = "scheduled-task:aaaa"
 
 
@@ -46,7 +47,8 @@ class Fixture(unittest.TestCase):
     def thread(self, thread_id, first_message, at=OLD, status="completed", archived=None,
                settled=True, pinned=False, parent=None):
         payload = {
-            "settledAt": at if settled else None,
+            "settledOverride": "settled" if settled else None,
+            "settledAt": (settled if isinstance(settled, str) else at) if settled else None,
             "pinnedAt": at if pinned else None,
             "lineage": {"parentThreadId": parent},
         }
@@ -66,7 +68,7 @@ class Fixture(unittest.TestCase):
     def collect(self, exclude=()):
         self.conn.commit()
         with threads.connect(self.db) as connection:
-            return threads.collect(connection, 48, set(exclude), NOW)
+            return threads.collect(connection, 48, 168, set(exclude), NOW)
 
 
 class CollectTest(Fixture):
@@ -74,13 +76,50 @@ class CollectTest(Fixture):
         self.thread("auto", scheduled())
         candidates, skipped = self.collect()
         self.assertEqual([c["threadId"] for c in candidates], ["auto"])
+        self.assertEqual(candidates[0]["kind"], "automation")
         self.assertEqual(candidates[0]["scheduledTaskId"], TASK)
         self.assertEqual(candidates[0]["scheduledTaskTitle"], "Nightly scan")
         self.assertEqual(skipped, [])
 
-    def test_human_threads_and_scheduled_messages_in_existing_threads_are_ignored(self):
-        self.thread("human", "message:1")
+    def test_unsettled_human_threads_and_scheduled_messages_in_existing_threads_are_ignored(self):
+        self.thread("human", "message:1", settled=False)
         self.run_("human", 2, scheduled(), OLD)
+        self.assertEqual(self.collect(), ([], []))
+
+    def test_thread_settled_over_a_week_ago_is_a_candidate(self):
+        self.thread("done", "message:1")
+        candidates, skipped = self.collect()
+        self.assertEqual([(c["threadId"], c["kind"]) for c in candidates], [("done", "settled")])
+        self.assertEqual(candidates[0]["settledAt"], OLD)
+        self.assertEqual(skipped, [])
+
+    def test_recently_settled_or_recently_active_settled_threads_are_kept(self):
+        self.thread("fresh", "message:1", at=THIS_WEEK)
+        self.thread("revisited", "message:1")
+        self.run_("revisited", 2, "message:2", THIS_WEEK)
+        candidates, skipped = self.collect()
+        self.assertEqual(candidates, [])
+        reasons = {s["threadId"]: s["reason"] for s in skipped}
+        self.assertEqual(reasons, {"fresh": "recently-settled", "revisited": "recent-activity"})
+
+    def test_settled_child_threads_are_not_listed(self):
+        self.thread("subagent", "message:1", parent="parent")
+        self.assertEqual(self.collect(), ([], []))
+
+    def test_settled_thread_without_runs_is_a_candidate(self):
+        self.conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('empty', 'empty', ?, ?, NULL, NULL, ?)",
+            (OLD, OLD, json.dumps({"settledOverride": "settled", "settledAt": OLD, "lineage": {}})),
+        )
+        candidates, _ = self.collect()
+        self.assertEqual([c["threadId"] for c in candidates], ["empty"])
+
+    def test_cleared_settlement_is_not_settled(self):
+        self.thread("reopened", "message:1")
+        self.conn.execute(
+            "UPDATE orchestration_v2_projection_threads SET payload_json = ? WHERE thread_id = 'reopened'",
+            (json.dumps({"settledOverride": "active", "settledAt": OLD, "lineage": {}}),),
+        )
         self.assertEqual(self.collect(), ([], []))
 
     def test_recent_runs_and_messages_keep_a_thread(self):
@@ -111,8 +150,12 @@ class CollectTest(Fixture):
 
     def test_unsettled_threads_are_candidates_and_reported(self):
         self.thread("open", scheduled(), settled=False)
+        self.thread("recent-settle", scheduled(), settled=THIS_WEEK)
         candidates, _ = self.collect()
-        self.assertEqual([(c["threadId"], c["settled"]) for c in candidates], [("open", False)])
+        self.assertEqual(
+            [(c["threadId"], c["settled"]) for c in candidates],
+            [("open", False), ("recent-settle", True)],
+        )
 
 
 if __name__ == "__main__":

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Select the Static Analysis subagent target from a saved T3 capabilities response.
 
-Without --model, the target is the coordinator's session provider and model
-(inheritedProviderInstanceId and inheritedModel). With --model, the target is
-that human-specified model. In both cases the target uses high reasoning effort
-through the model's reasoning option (effort on Claude, reasoningEffort on
-Codex), unless the human specified that option with --option. Other session
-options are not inherited. --option adds or overrides a human-specified option.
+Without --model, the target is the default subagent model: gpt-6-luna on the
+Codex provider with xhigh reasoning (reasoningEffort), whatever the session
+provider and model are. With --model, the target is that human-specified model
+with high reasoning effort through the model's reasoning option (effort on
+Claude, reasoningEffort on Codex). --option adds or overrides a human-specified
+option in both cases, including the reasoning level. Session options are never
+inherited.
 """
 
 import argparse
@@ -16,7 +17,12 @@ from pathlib import Path
 
 # Option IDs that set the reasoning effort, in order of preference.
 EFFORT_OPTION_IDS = ("effort", "reasoningEffort", "reasoning_effort")
+# Reasoning effort for a human-specified model without a human-specified level.
 DEFAULT_EFFORT = "high"
+# Default subagent target when the human specified no model for subagents.
+DEFAULT_DRIVER_KIND = "codex"
+DEFAULT_MODEL = "gpt-6-luna"
+DEFAULT_MODEL_OPTIONS = {"reasoningEffort": "xhigh"}
 
 
 def find_model(provider, model_id):
@@ -86,27 +92,40 @@ def select_target(response, model_id=None, provider_id=None, requested_options=N
                  for provider in catalog["providers"] if provider.get("providerInstanceId")}
 
     if model_id is None:
-        if provider_id and provider_id != inherited:
-            raise ValueError("--provider differs from the session provider; also pass --model")
-        if not inherited or inherited not in providers:
-            raise ValueError("The session provider is not in the capabilities response")
-        model_id = catalog.get("inheritedModel")
-        if not model_id:
-            raise ValueError("The session model is not in the capabilities response")
-        provider_id = inherited
-    elif provider_id is None:
-        listing = [pid for pid, provider in providers.items()
-                   if eligible(provider, inherited) and find_model(provider, model_id)]
-        if inherited in listing:
-            provider_id = inherited
-        elif len(listing) == 1:
-            provider_id = listing[0]
-        elif listing:
-            raise ValueError(f"Several providers list {model_id}: {', '.join(listing)}; "
-                             "pass --provider")
-        else:
-            raise ValueError(f"No eligible provider lists {model_id}; rerun "
-                             f"orchestrator_capabilities with search={model_id!r}")
+        if provider_id is None:
+            listing = [pid for pid, provider in providers.items()
+                       if provider.get("driverKind") == DEFAULT_DRIVER_KIND
+                       and eligible(provider, inherited)]
+            if inherited in listing:
+                provider_id = inherited
+            elif len(listing) == 1:
+                provider_id = listing[0]
+            elif listing:
+                raise ValueError(f"Several {DEFAULT_DRIVER_KIND} providers are eligible for "
+                                 f"{DEFAULT_MODEL}: {', '.join(listing)}; pass --provider")
+            else:
+                raise ValueError(f"No eligible {DEFAULT_DRIVER_KIND} provider for the "
+                                 f"default model {DEFAULT_MODEL}")
+        elif (providers.get(provider_id) or {}).get("driverKind") != DEFAULT_DRIVER_KIND:
+            raise ValueError(f"--provider {provider_id} is not a {DEFAULT_DRIVER_KIND} "
+                             "provider; also pass --model")
+        model_id = DEFAULT_MODEL
+        base_options = dict(DEFAULT_MODEL_OPTIONS)
+    else:
+        base_options = None
+        if provider_id is None:
+            listing = [pid for pid, provider in providers.items()
+                       if eligible(provider, inherited) and find_model(provider, model_id)]
+            if inherited in listing:
+                provider_id = inherited
+            elif len(listing) == 1:
+                provider_id = listing[0]
+            elif listing:
+                raise ValueError(f"Several providers list {model_id}: {', '.join(listing)}; "
+                                 "pass --provider")
+            else:
+                raise ValueError(f"No eligible provider lists {model_id}; rerun "
+                                 f"orchestrator_capabilities with search={model_id!r}")
 
     provider = providers.get(provider_id)
     if provider is None:
@@ -118,9 +137,11 @@ def select_target(response, model_id=None, provider_id=None, requested_options=N
         raise ValueError(f"Provider {provider_id} does not list {model_id}; rerun "
                          f"orchestrator_capabilities with search={model_id!r}")
 
-    base_options = {}
-    if not any(option_id in requested_options for option_id in EFFORT_OPTION_IDS):
-        base_options[effort_option_id(model)] = DEFAULT_EFFORT
+    if any(option_id in requested_options for option_id in EFFORT_OPTION_IDS):
+        base_options = {option_id: value for option_id, value in (base_options or {}).items()
+                        if option_id not in EFFORT_OPTION_IDS}
+    elif base_options is None:
+        base_options = {effort_option_id(model): DEFAULT_EFFORT}
     options = {option_id: resolve_option(model, option_id, value)
                for option_id, value in {**base_options, **requested_options}.items()}
     return {"providerInstanceId": provider_id, "model": model_id, "options": options}

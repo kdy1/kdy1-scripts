@@ -10,11 +10,11 @@ Apply this contract to the coordinator and every analysis worker. The coordinato
 
 Apply this rule to every subagent of the run: analysis workers, reassignments, continuations, and `$add-issue` investigators and recorders.
 
-1. If the human specified a model or provider for subagents, use exactly that model. Verify the exact ID from the catalog.
-2. Otherwise, use the coordinator's session model: the provider and model that the human selected when the session started (`inheritedProviderInstanceId` and `inheritedModel`).
-3. Run every subagent with high reasoning effort: `effort: high` on Claude and `reasoningEffort: high` on Codex. If the human specified a reasoning level for subagents, use that level instead. Do not inherit the coordinator's own reasoning level or other session options, and do not add other options that the human did not request.
-4. Do not select any other model. A connected provider, an available catalog entry, a model-pinned native agent type (for example a proxy-routed `ocx-*` agent), a configured default subagent model, a skill default, cost, speed, or diversity is not a reason to use a different model.
-5. If the selected target is unavailable, does not accept the reasoning level, or the session model cannot be established, report the affected work as blocked and analyze it locally. Do not substitute another model or drop the reasoning option.
+1. If the human specified a model for subagents, use exactly that model. Verify the exact ID from the catalog. Run it with high reasoning effort: `effort: high` on Claude and `reasoningEffort: high` on Codex.
+2. Otherwise, use the default subagent model: `gpt-6-luna` on the Codex provider with `reasoningEffort: xhigh`. Use this default in every session, also when the session provider is Claude or the session model is another model. Do not inherit the coordinator's session model.
+3. If the human specified a reasoning level or another option for subagents, use it instead of the default value, on the specified model or on the default model. Do not inherit the coordinator's own reasoning level or other session options, and do not add other options that the human did not request.
+4. Do not select any other model. The session model, a connected provider, an available catalog entry, a model-pinned native agent type (for example a proxy-routed `ocx-*` agent), a configured default subagent model, cost, speed, or diversity is not a reason to use a different model.
+5. If the selected target is unavailable or does not accept the reasoning level, report the affected work as blocked and analyze it locally. Do not substitute another model or drop the reasoning option.
 
 ### Validate the target
 
@@ -25,7 +25,7 @@ python3 <skill-dir>/scripts/select-target.py <capabilities.json> \
   [--model <model-id>] [--provider <providerInstanceId>] [--option <id>=<value> ...]
 ```
 
-Pass `--model`, `--provider`, and `--option` only for values that the human specified, for example `--option effort=xhigh`. Without them, the helper returns the session model with high reasoning effort. The helper checks app-owned delegation support, that the provider can run child tasks (and cross-provider child tasks when it is not the session provider), the exact model ID, and each option value, and adds the high reasoning effort option unless the human specified one. If the catalog's short list omits the model, call `orchestrator_capabilities` again with `search: "<model-id>"`, save that response, and run the helper on it. The output is the complete `target` object. Use it for every subagent, and pass it to `$add-issue` in each handoff so that its investigators and recorders use the same target.
+Pass `--model`, `--provider`, and `--option` only for values that the human specified, for example `--option reasoningEffort=high`. Without them, the helper returns `gpt-6-luna` on the Codex provider with `reasoningEffort: xhigh`. `--option` alone overrides or adds one option of the default model. With `--model`, the helper adds the high reasoning effort option unless the human specified one. The helper checks app-owned delegation support, that the provider can run child tasks (and cross-provider child tasks when it is not the session provider), the exact model ID, and each option value. If the session has more than one eligible Codex provider instance, it asks for `--provider`. If the catalog's short list omits the model, call `orchestrator_capabilities` again with `search: "<model-id>"`, save that response, and run the helper on it. The output is the complete `target` object. Use it for every subagent, and pass it to `$add-issue` in each handoff so that its investigators and recorders use the same target.
 
 ### Select the tool
 

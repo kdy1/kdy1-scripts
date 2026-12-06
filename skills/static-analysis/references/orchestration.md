@@ -96,6 +96,7 @@ Rules:
 - Do not create, comment on, or update GitHub issues. Do not spawn subagents. Do not settle or archive any thread.
 - Analyze every assigned path. Follow data and control flow into callers, tests, and configuration as needed.
 - Report only defects with causal code evidence. Separate confirmed defects from suspicions.
+- Do not propose, select, or rank a fix or an implementation approach. Report the defect, its cause, and its evidence only.
 - As soon as you identify a candidate, search for duplicates with find-duplicates.py (--path, the symbol, and the error or symptom text as queries). If an open issue has the same root cause, report the candidate with that URL and do not collect evidence that the issue already contains. Reading GitHub is permitted; writing is not.
 
 Report each candidate immediately to <channel> in the candidate format, then continue the unit. Do not collect candidates to report them together.
@@ -118,7 +119,7 @@ gaps: <unresolved evidence>
 duplicates: <queries used; probable duplicate URL or "none"; other relevant matches; incomplete queries>
 ```
 
-The coordinator reconciles reports centrally, assigns run-local candidate IDs, and merges reports that share a trigger and affected behavior. It registers each validated candidate as `ready` in the ledger and starts its `$add-issue` handoff in the same turn. Keep aliases and evidence for merged reports. A report without causal evidence stays a suspicion and is not handed to `$add-issue`.
+The coordinator reconciles reports centrally, assigns run-local candidate IDs, and merges reports that share a trigger and affected behavior. It registers each validated candidate as `ready` in the ledger and starts its `$add-issue` handoff in the same turn. Keep aliases and evidence for merged reports. Remove any fix suggestion from a report before the handoff. A report without causal evidence stays a suspicion and is not handed to `$add-issue`.
 
 ## Capacity and lifecycle
 

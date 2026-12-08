@@ -1,0 +1,7 @@
+interface:
+  display_name: "Fix All"
+  short_description: "Fix every identified problem and publish grouped PRs, stacked when dependent"
+  default_prompt: "Use $fix-all. Merge and split the fixes as appropriate, and create a PR for each with $create-pr. Make stacked PRs when there are dependencies."
+
+policy:
+  allow_implicit_invocation: false

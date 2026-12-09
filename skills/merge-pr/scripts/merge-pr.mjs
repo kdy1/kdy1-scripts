@@ -9,8 +9,28 @@ const help = `Usage:
 
 Outputs JSON. Handoff options require exactly one PR.
 The caller owns authorization, target selection, readiness gates, and stack progression.
-Exit code: 0 for verified merged/pending results; 1 for errors or unverified results.
+Without handoff options, each PR gets up to MERGE_PR_MAX_ATTEMPTS attempts (default 5)
+with exponential backoff from MERGE_PR_RETRY_BASE_MS (default 2000). A failed --auto
+attempt switches to an immediate merge, and a failed immediate merge switches back.
+Handoff options make exactly one attempt.
+Exit code: 0 when every PR is verified merged, queued, or auto-merge pending; 1 otherwise.
 `;
+
+const maxAttempts = positiveInteger(process.env.MERGE_PR_MAX_ATTEMPTS, 5);
+const retryBaseMs = positiveInteger(process.env.MERGE_PR_RETRY_BASE_MS, 2000, true);
+// Errors that the same command can clear on a later attempt, for example after
+// GitHub recalculates mergeability because an earlier PR in the run changed the base.
+const transientError = /Base branch was modified|submitted too quickly|secondary rate limit|still being processed|mergeability|timed? ?out|HTTP 5\d\d|ECONNRESET|connection reset|unexpected EOF/i;
+
+function positiveInteger(value, fallback, allowZero = false) {
+  if (value === undefined || value === "") return fallback;
+  const number = Number(value);
+  return Number.isInteger(number) && (number > 0 || (allowZero && number === 0)) ? number : fallback;
+}
+
+function sleep(ms) {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 function parseArgs(args) {
   if (args.length === 1 && ["--help", "-h"].includes(args[0])) return { help: true };
@@ -94,13 +114,16 @@ function readJson(result) {
   return value;
 }
 
+function mergeOutput(merge) {
+  return `${merge.stdout}\n${merge.stderr}\n${merge.error ?? ""}`.replace(/\x1b\[[0-9;]*m/g, "");
+}
+
 function confirmsQueue(merge, url) {
   const identity = pullRequestIdentity(url);
   if (!identity) return false;
   // Only the CLI's explicit confirmation counts. Future queue eligibility does not.
   // https://github.com/cli/cli/blob/trunk/pkg/cmd/pr/merge/merge.go
-  const output = `${merge.stdout}\n${merge.stderr}`.replace(/\x1b\[[0-9;]*m/g, "");
-  return output.split(/\r?\n/).some((line) => {
+  return mergeOutput(merge).split(/\r?\n/).some((line) => {
     const match = line.match(/^\s*(?:[!✓✔]\s+)?Pull request (\S+)#([1-9][0-9]*) is already queued to merge\s*$/);
     return match && match[1] === identity.repo && match[2] === identity.number;
   });
@@ -150,6 +173,35 @@ function attempt(target, options) {
   return result;
 }
 
+// Chooses the merge mode for the next attempt from the failed attempt's output.
+function nextAuto(auto, merge) {
+  if (merge.exitCode === 0 && !merge.error) return auto;
+  const output = mergeOutput(merge);
+  // GitHub rejects auto-merge for a PR that can merge now ("is in clean status").
+  if (/clean status/i.test(output)) return false;
+  if (transientError.test(output)) return auto;
+  return !auto;
+}
+
+function mergeTarget(target, options) {
+  const retry = options.auto && !options.head;
+  const attempts = [];
+  let auto = options.auto;
+  for (let number = 1; ; number++) {
+    const result = attempt(target, { ...options, auto });
+    attempts.push({
+      auto, outcome: result.outcome, exitCode: result.merge.exitCode,
+      output: mergeOutput(result.merge).trim(), verificationError: result.verification.error,
+    });
+    const done = result.outcome !== "unverified" || result.state === "CLOSED";
+    if (done || !retry || number >= maxAttempts) return { ...result, attempts };
+    const next = nextAuto(auto, result.merge);
+    // Switching away from a rejected auto-merge request needs no wait.
+    if (!(auto && !next)) sleep(retryBaseMs * 2 ** (number - 1));
+    auto = next;
+  }
+}
+
 function main(args) {
   const options = parseArgs(args);
   if (options.help) { process.stdout.write(help); return; }
@@ -166,11 +218,9 @@ function main(args) {
     process.exitCode = error ? 1 : 0;
     return;
   }
-  const results = options.targets.map((target) => attempt(target, options));
+  const results = options.targets.map((target) => mergeTarget(target, options));
   process.stdout.write(`${JSON.stringify({ results }, null, 2)}\n`);
-  process.exitCode = results.some((result) =>
-    result.merge.exitCode !== 0 || result.merge.error || result.outcome === "unverified",
-  ) ? 1 : 0;
+  process.exitCode = results.some((result) => result.outcome === "unverified") ? 1 : 0;
 }
 
 try { main(process.argv.slice(2)); }

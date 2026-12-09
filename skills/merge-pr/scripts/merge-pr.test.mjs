@@ -14,7 +14,8 @@ const open = { html_url: url, state: "open", merged: false, merged_at: null, mer
 const view = (target = url, repo = "owner/repo", host = "github.com") => ["api", "--hostname", host, `repos/${repo}/pulls/${target.match(/\d+$/)[0]}`];
 const merge = (target = url, extra = ["--auto"]) => ["pr", "merge", target, "--squash", ...extra];
 
-function fixture(t, steps) {
+// Retries are off unless a test opts in, so each step list stays explicit.
+function fixture(t, steps, env = { MERGE_PR_MAX_ATTEMPTS: "1" }) {
   const dir = mkdtempSync(join(tmpdir(), "merge-pr-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, "calls.jsonl");
@@ -36,7 +37,8 @@ process.exit(step.exitCode ?? 0);
 `, { mode: 0o755 });
   return (...args) => {
     const result = spawnSync(process.execPath, [helper, ...args], {
-      encoding: "utf8", env: { ...process.env, MERGE_PR_TEST_DIR: dir, PATH: `${dir}${delimiter}${process.env.PATH}` },
+      encoding: "utf8",
+      env: { ...process.env, MERGE_PR_MAX_ATTEMPTS: "", MERGE_PR_RETRY_BASE_MS: "0", ...env, MERGE_PR_TEST_DIR: dir, PATH: `${dir}${delimiter}${process.env.PATH}` },
     });
     const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
     assert.equal(calls.length, steps.length, result.stdout + result.stderr);
@@ -102,7 +104,7 @@ test("multiple PRs preserve order and continue after an individual merge failure
 test("a failed command retains a separately verified merged outcome", (t) => {
   const run = fixture(t, [{ args: merge(), exitCode: 1, stderr: "CLI error" }, { args: view(), json: merged }]);
   const result = run("merge", url);
-  assert.equal(result.status, 1);
+  assert.equal(result.status, 0);
   assert.equal(result.report.results[0].outcome, "merged");
   assert.equal(result.report.results[0].merge.exitCode, 1);
   assert.equal(result.report.results[0].verification.error, null);
@@ -185,7 +187,7 @@ test("missing gh executable reports both execution and verification errors", (t)
   const dir = mkdtempSync(join(tmpdir(), "merge-pr-no-gh-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const result = spawnSync(process.execPath, [helper, "merge", url], {
-    encoding: "utf8", env: { ...process.env, PATH: dir },
+    encoding: "utf8", env: { ...process.env, MERGE_PR_MAX_ATTEMPTS: "1", PATH: dir },
   });
   const pr = JSON.parse(result.stdout).results[0];
   assert.equal(result.status, 1);
@@ -194,6 +196,69 @@ test("missing gh executable reports both execution and verification errors", (t)
   assert.match(pr.merge.error, /ENOENT/);
   assert.match(pr.verification.error, /ENOENT/);
 });
+
+const retries = {};
+const url2 = url.replace(/1$/, "2");
+const open2 = { ...open, html_url: url2 };
+const merged2 = { ...merged, html_url: url2 };
+
+test("a rejected auto-merge request for a clean PR falls back to an immediate merge", (t) => {
+  const run = fixture(t, [
+    { args: merge(), exitCode: 1, stderr: "GraphQL: Pull request Pull request is in clean status (enablePullRequestAutoMerge)" },
+    { args: view(), json: open },
+    { args: merge(url, []) }, { args: view(), json: merged },
+  ], retries);
+  const result = run("merge", url);
+  assert.equal(result.status, 0);
+  const pr = result.report.results[0];
+  assert.equal(pr.outcome, "merged");
+  assert.deepEqual(pr.attempts.map((a) => [a.auto, a.outcome]), [[true, "unverified"], [false, "merged"]]);
+});
+
+test("a later PR retries the same mode after an earlier merge modifies the base", (t) => {
+  const run = fixture(t, [
+    { args: merge(url) }, { args: view(url), json: merged },
+    { args: merge(url2), exitCode: 1, stderr: "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)" },
+    { args: view(url2), json: open2 },
+    { args: merge(url2) }, { args: view(url2), json: merged2 },
+  ], retries);
+  const result = run("merge", url, url2);
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.report.results.map((pr) => pr.outcome), ["merged", "merged"]);
+  assert.equal(result.report.results[1].attempts.length, 2);
+});
+
+test("other failures alternate modes and stop after five attempts", (t) => {
+  const steps = [];
+  for (const extra of [["--auto"], [], ["--auto"], [], ["--auto"]]) {
+    steps.push({ args: merge(url, extra), exitCode: 1, stderr: "Pull request is not mergeable" }, { args: view(), json: open });
+  }
+  const result = fixture(t, steps, retries)("merge", url);
+  assert.equal(result.status, 1);
+  assert.equal(result.report.results[0].outcome, "unverified");
+  assert.equal(result.report.results[0].attempts.length, 5);
+});
+
+test("a closed PR is not retried", (t) => {
+  const run = fixture(t, [
+    { args: merge(), exitCode: 1, stderr: "Pull request is closed" },
+    { args: view(), json: { ...open, state: "closed" } },
+  ], retries);
+  assert.equal(run("merge", url).report.results[0].attempts.length, 1);
+});
+
+for (const args of [["--no-auto"], ["--match-head-commit", sha]]) {
+  test(`handoff option ${args[0]} makes exactly one attempt`, (t) => {
+    const extra = args[0] === "--no-auto" ? [] : ["--auto", ...args];
+    const run = fixture(t, [
+      { args: merge(url, extra), exitCode: 1, stderr: "Base branch was modified" },
+      { args: view(), json: open },
+    ], retries);
+    const result = run("merge", url, ...args);
+    assert.equal(result.status, 1);
+    assert.equal(result.report.results[0].attempts.length, 1);
+  });
+}
 
 for (const [name, response, success] of [
   ["success", { json: { url } }, true],

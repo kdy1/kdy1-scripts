@@ -44,9 +44,20 @@ An explicit PR number can replace `<PR_URL>`; use the repository checkout or pas
 
 For multiple directly requested PRs without dependent-stack handoff constraints, pass them in the requested order, or the supplied list order when no separate order is specified. The helper attempts them sequentially and continues after an individual failure.
 
+### Retries
+
+The goal of a direct invocation is a merged PR. Whether GitHub merges it now or through auto-merge does not matter. Without handoff options, the helper makes up to five attempts for each PR until GitHub confirms `merged`, `queued`, or `auto_merge_pending`. It waits 2, 4, 8, and 16 seconds between attempts:
+
+- When GitHub rejects the auto-merge request because the PR can merge now (`is in clean status`), the next attempt merges immediately without a wait.
+- After a transient error, such as `Base branch was modified` when an earlier PR in the same run changed the base, the next attempt uses the same mode.
+- After a different failure, the next attempt switches between auto-merge and an immediate merge.
+- The helper does not retry a closed PR.
+
+With `--no-auto` or `--match-head-commit`, the helper makes exactly one attempt, because the caller owns readiness gates and retries.
+
 ## Verify and Report
 
-The helper reads the PR through REST after each attempt, even when the merge command fails. It verifies the REST `merged`, `merged_at`, `merge_commit_sha`, and `auto_merge` fields. A numeric target without `--repo` retains the current-repository PR lookup before that REST read. Its JSON `results` preserve the input `target`, URL, `outcome`, `mergeCommitSha`, PR state, merge command exit code and output, and verification output/error.
+The helper reads the PR through REST after each attempt, even when the merge command fails. It verifies the REST `merged`, `merged_at`, `merge_commit_sha`, and `auto_merge` fields. A numeric target without `--repo` retains the current-repository PR lookup before that REST read. Its JSON `results` preserve the input `target`, URL, `outcome`, `mergeCommitSha`, PR state, the last merge command's exit code and output, the verification output/error, and an `attempts` list with the mode, outcome, and output of each attempt.
 
 - `merged`: GitHub confirms merged state and a merge commit SHA. Report completion with its URL and SHA.
 - `queued`: GitHub confirms open state and the CLI explicitly confirms queue registration. Report queued and pending.
@@ -55,4 +66,4 @@ The helper reads the PR through REST after each attempt, even when the merge com
 
 Queue eligibility or a promise to add the PR when ready does not confirm registration. Unknown or suppressed CLI output does not establish a queued result. Pending outcomes are not completed merges. Do not block the attempt because a queue applies or add `--admin` to bypass it.
 
-Exit code 1 means a merge command failed or a result is unverified; inspect every result even on that exit code. Exit code 0 can include pending outcomes. If the command fails, including when auto-merge is disabled or permissions are insufficient, report the GitHub or CLI error briefly along with any verified outcome. The helper does not retry; do not rerun it automatically or start a merge-readiness investigation. Keep the final report concise.
+Exit code 1 means at least one result is `unverified`; inspect every result even on that exit code. Exit code 0 means every result is `merged`, `queued`, or `auto_merge_pending`, so it can include pending outcomes. For a direct invocation, when a target is still `unverified` and its PR is open, run the helper once more with only those targets, in the same order. Do not rerun after that, and do not start a merge-readiness investigation. Report the last GitHub or CLI error briefly for each target that is still unverified, for example when auto-merge is disabled, the PR has conflicts, or permissions are insufficient, along with any verified outcome. Keep the final report concise.

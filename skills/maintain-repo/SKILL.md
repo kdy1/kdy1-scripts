@@ -1,11 +1,11 @@
 ---
-name: maintain
-description: "Run the maintenance tasks of the GitHub repository in which it is invoked, one time. The tasks are: merge-good-prs (squash-merge every open pull request that a collaborator with write access opened, that Codex approved with a +1 reaction, and on which CodSpeed found no regression or did not run). Use only when a human explicitly invokes $maintain or /maintain."
+name: maintain-repo
+description: "Run the maintenance tasks of the GitHub repository in which it is invoked, one time. The tasks are: merge-good-prs (squash-merge every open pull request that a collaborator with write access opened, that Codex approved with a +1 reaction, and on which CodSpeed found no regression or did not run). Use only when a human explicitly invokes $maintain-repo or /maintain-repo."
 argument-hint: "[task names] [dry run]"
 disable-model-invocation: true
 ---
 
-# Maintain
+# Maintain Repo
 
 Run the maintenance tasks of the GitHub repository in which this skill is
 invoked one time, and report the results.

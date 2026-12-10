@@ -1,5 +1,5 @@
-// Finds the open pull requests that the merge-good-prs task of $maintain can
-// merge, and squash-merges them.
+// Finds the open pull requests that the merge-good-prs task of $maintain-repo
+// can merge, and squash-merges them.
 //
 // Usage:
 //   node <SKILL_DIR>/scripts/merge-good-prs.mjs check

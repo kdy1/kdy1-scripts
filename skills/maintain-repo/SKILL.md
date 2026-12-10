@@ -1,6 +1,6 @@
 ---
 name: maintain-repo
-description: "Run the maintenance tasks of the GitHub repository in which it is invoked, one time. The tasks are: merge-good-prs (squash-merge every open pull request that a collaborator with write access opened, that Codex approved with a +1 reaction, and on which CodSpeed found no regression or did not run) and repair-my-prs (run $repair-pr with one claudeAgent/claude-sonnet-5-5 subagent for each of the human's own open pull requests that has a merge conflict, unresolved review feedback, or failing checks). Use only when a human explicitly invokes $maintain-repo or /maintain-repo."
+description: "Run the maintenance tasks of the GitHub repository in which it is invoked, one time. The tasks are: merge-good-prs (squash-merge every open pull request that a collaborator with write access opened, that Codex approved with a +1 reaction, and on which CodSpeed found no regression, found only regressions that the agent judges unrelated to the changed code, or did not run) and repair-my-prs (run $repair-pr with one claudeAgent/claude-sonnet-5-5 subagent for each of the human's own open pull requests that has a merge conflict, unresolved review feedback, or failing checks). Use only when a human explicitly invokes $maintain-repo or /maintain-repo."
 argument-hint: "[task names] [dry run]"
 disable-model-invocation: true
 ---
@@ -60,7 +60,9 @@ Merge every open pull request that satisfies all of these conditions:
   Codex completed the review of the head commit and has no unresolved
   findings. A +1 for an older commit does not count.
 - **codspeed**: CodSpeed found no regressed benchmark in the head commit,
-  or CodSpeed did not run on the head commit:
+  CodSpeed did not run on the head commit, or you found that every regressed
+  benchmark is unrelated to the change (see
+  [Review the CodSpeed regressions](#review-the-codspeed-regressions)):
   - The `CodSpeed Performance Analysis` check run of the CodSpeed app is the
     main result. CodSpeed creates it for each analysis, also when it does not
     comment. The check run passes when its conclusion is `success` and it
@@ -81,21 +83,29 @@ Merge every open pull request that satisfies all of these conditions:
 another way, and do not merge a pull request that the script does not mark
 as `good`.
 
-For a dry run, run the read-only check:
+First, run the read-only check:
 
 ```sh
 node <SKILL_DIR>/scripts/merge-good-prs.mjs check
 ```
 
-Otherwise, check and merge in one command:
+Then [review the CodSpeed regressions](#review-the-codspeed-regressions) of
+each pull request in `codspeedReview`. For a dry run, stop here and report.
+Otherwise, check and merge in one command. Add one `--ignore-codspeed` option
+for each pull request whose regressed benchmarks are all unrelated to the
+change:
 
 ```sh
-node <SKILL_DIR>/scripts/merge-good-prs.mjs merge
+node <SKILL_DIR>/scripts/merge-good-prs.mjs merge [--ignore-codspeed <number>=<key>]...
 ```
 
 The script prints one JSON object. Each item of `pullRequests` has `good`,
-and `checks` with the result and a detail for each condition. For `merge`,
-each good pull request also has `merge.outcome`:
+and `checks` with the result and a detail for each condition. `codspeedReview`
+lists the pull requests whose regressions are not reviewed. When
+`--ignore-codspeed` names a pull request, its item has `ignoreCodspeed`: `ok`
+is false when the script did not ignore the regressions, for example because
+the head commit or the regressed benchmarks changed after the review. For
+`merge`, each good pull request also has `merge.outcome`:
 
 - `merged`: GitHub merged the pull request. `merge.mergeCommitSha` is the
   commit on the default branch.
@@ -120,6 +130,61 @@ Obey these limits:
   rebase, approve, comment, react, label, or rerun checks.
 - Do not merge a pull request in another way when the script does not merge
   it.
+- Give `--ignore-codspeed` only with the `key` of a review that you or your
+  subagent completed in this run. Do not reuse a key of an earlier run.
+
+### Review the CodSpeed regressions
+
+CodSpeed reports a regression for every benchmark that became slower, also
+when the change cannot affect it. For example, a change to the code of a
+function can move other code in the binary, and the measurement of an
+unrelated benchmark changes. Ignore a regression only when the change is not
+related to it.
+
+The script gives `codspeedReview` to a pull request that fails only the
+codspeed condition, and only when the CodSpeed report lists every regressed
+benchmark. It has:
+
+- `key`: the value for `--ignore-codspeed`. It changes when the head commit or
+  the set of regressed benchmarks changes.
+- `benchmarks`: each regressed benchmark, with `name`, `uri`, the benchmark
+  source `file`, and `base`, `head`, and `change` (for example `-9.45%`).
+- `changedFiles`: the files that the pull request changes.
+- `baseSha`: the base commit of the pull request.
+
+For each pull request in the `codspeedReview` list of the output:
+
+1. Read the diff with `gh pr diff <number>`.
+2. For each regressed benchmark, read its source at the head commit, for
+   example with `gh api 'repos/<repo>/contents/<file>?ref=<headSha>'`. Find
+   the code that the benchmark runs. Follow the calls from the benchmark
+   function into the library code, as far as necessary to decide.
+3. A regressed benchmark is **related** to the change when one of these is
+   true:
+   - The benchmark runs code that the pull request changes, directly or
+     through calls, traits, generics, macros, or callbacks.
+   - The change can change what the benchmark runs or measures: the
+     benchmark, its input data or fixtures, a shared type or constant that
+     the benchmark uses, a global allocator, or a static initializer.
+   - The change can change the build of the benchmark: dependencies, lock
+     files, features, compiler flags, build profiles, the toolchain, build
+     scripts, or the benchmark workflow and its runner.
+4. A regressed benchmark is **unrelated** when none of these is true. The
+   changed code is not on the path of the benchmark, for example another
+   module, another crate that the benchmark does not use, documentation,
+   changesets, tests, or CI that does not build or run the benchmarks.
+5. If you are not sure, the benchmark is related. Do not ignore a regression
+   because it is small, or because CodSpeed warns about system calls or
+   different hardware.
+
+Use `--ignore-codspeed <number>=<key>` only when every regressed benchmark of
+the pull request is unrelated. Record for each pull request your decision and
+a short reason, for example "`palette/api.rs` is not called by the
+Pixelmatch comparison". Do not ask the human to confirm the decision.
+
+If the review of many pull requests needs a lot of context, you can give each
+pull request to a subagent with the same instructions. The subagent only
+reads and reports its decision. You give the options to the script.
 
 ## repair-my-prs
 
@@ -224,12 +289,19 @@ repository. For each task, give the result in a short form:
 
 - merge-good-prs:
   - **Merged**: the linked pull requests, with their titles and merge commits.
+    For a pull request that merged with ignored CodSpeed regressions, give
+    the benchmarks and the reason that they are unrelated.
   - **Not merged**: the good pull requests that GitHub did not merge, with the
     reason from `merge.error`.
   - **Skipped**: a table of the other open pull requests, with the conditions
     that failed and their details. Group the pull requests that failed for
     the same reason, for example "checks are still running".
-  - For a dry run, list the good pull requests in place of **Merged**.
+  - **CodSpeed regressions**: the pull requests in `codspeedReview` that you
+    found related, with the related benchmarks and the reason. Also give each
+    `ignoreCodspeed` with `ok` false.
+  - For a dry run, list the good pull requests in place of **Merged**, and
+    the pull requests that you would merge with `--ignore-codspeed`, with
+    the reasons.
 - repair-my-prs:
   - **Repaired**: the linked pull requests, with the repaired problems and
     their commits, the threads that were resolved, and the final head SHA.

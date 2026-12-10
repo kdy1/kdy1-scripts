@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import {
   CODEX_LOGIN,
@@ -174,4 +179,14 @@ test('codspeed: ignores check runs of other commits', () => {
   const runs = [run('CI Done'), analysis({ sha: OLD, conclusion: 'neutral', title: '1 benchmark regressed' })]
   assert.equal(evaluateCodspeed([], runs, HEAD).ok, true)
   assert.equal(evaluateCodspeed([], [analysis({ sha: OLD, title: 'Performance Gate Passed' })], HEAD).ok, false)
+})
+
+test('CLI runs when invoked through a symlinked skill directory', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'merge-good-prs-link-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const link = join(dir, 'scripts')
+  symlinkSync(fileURLToPath(new URL('.', import.meta.url)), link, 'dir')
+  const cli = spawnSync(process.execPath, [join(link, 'merge-good-prs.mjs')], { encoding: 'utf8' })
+  assert.equal(cli.status, 2, cli.stderr)
+  assert.match(cli.stderr, /usage: merge-good-prs\.mjs/)
 })

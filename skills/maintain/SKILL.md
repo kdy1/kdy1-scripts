@@ -1,6 +1,6 @@
 ---
 name: maintain
-description: "Run the maintenance tasks of the GitHub repository in which it is invoked, one time. The tasks are: merge-good-prs (squash-merge every open pull request that a collaborator with write access opened, that Codex approved with a +1 reaction, and whose CodSpeed report shows no regression). Use only when a human explicitly invokes $maintain or /maintain."
+description: "Run the maintenance tasks of the GitHub repository in which it is invoked, one time. The tasks are: merge-good-prs (squash-merge every open pull request that a collaborator with write access opened, that Codex approved with a +1 reaction, and on which CodSpeed found no regression or did not run). Use only when a human explicitly invokes $maintain or /maintain."
 argument-hint: "[task names] [dry run]"
 disable-model-invocation: true
 ---
@@ -56,10 +56,23 @@ Merge every open pull request that satisfies all of these conditions:
   request. Its review state (the `codex-review-state` comment) also says that
   Codex completed the review of the head commit and has no unresolved
   findings. A +1 for an older commit does not count.
-- **codspeed**: `codspeed[bot]` posted a performance report for the head
-  commit, and the report has no regressed benchmark. "Not alter performance"
-  and "improve performance" with no `❌` benchmark pass. A pull request with
-  no CodSpeed report is not merged.
+- **codspeed**: CodSpeed found no regressed benchmark in the head commit,
+  or CodSpeed did not run on the head commit:
+  - The `CodSpeed Performance Analysis` check run of the CodSpeed app is the
+    main result. CodSpeed creates it for each analysis, also when it does not
+    comment. The check run passes when its conclusion is `success` and it
+    reports no `❌` (regressed) benchmark. A `neutral` conclusion, for
+    example "Performance Regression: -3.88%" or "1 benchmark regressed",
+    fails. A running analysis fails until it completes.
+  - Without that check run, a `codspeed[bot]` comment on the head commit is
+    the result. "Not alter performance" and "improve performance" with no
+    `❌` benchmark pass.
+  - Without both, CodSpeed did not run, for example because a workflow path
+    filter skipped the benchmarks for a change outside the benchmarked code.
+    This passes only when every check run of the head commit is complete and
+    every check run with "CodSpeed" in its name was skipped or does not
+    exist. A CodSpeed job that ran must give a result, and a running
+    workflow can still start CodSpeed.
 
 `scripts/merge-good-prs.mjs` checks these conditions. Do not check them in
 another way, and do not merge a pull request that the script does not mark
@@ -116,7 +129,7 @@ repository. For each task, give the result in a short form:
     reason from `merge.error`.
   - **Skipped**: a table of the other open pull requests, with the conditions
     that failed and their details. Group the pull requests that failed for
-    the same reason, for example "no CodSpeed report".
+    the same reason, for example "checks are still running".
   - For a dry run, list the good pull requests in place of **Merged**.
 
 ## Add a task

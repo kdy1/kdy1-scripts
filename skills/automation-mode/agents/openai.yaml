@@ -1,0 +1,7 @@
+interface:
+  display_name: "Automation Mode"
+  short_description: "Snooze the thread while the agent works, and archive it when nothing remains to check"
+  default_prompt: "Use $automation-mode: snooze this T3 Code thread now, do the task, and archive the thread at the end if nothing remains for me to check."
+
+policy:
+  allow_implicit_invocation: false

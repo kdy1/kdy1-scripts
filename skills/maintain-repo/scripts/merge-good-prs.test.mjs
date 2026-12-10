@@ -10,10 +10,14 @@ import {
   CODEX_LOGIN,
   CODSPEED_APP,
   CODSPEED_LOGIN,
+  applyCodspeedIgnore,
   evaluateAuthor,
   evaluateCodex,
   evaluateCodspeed,
   evaluateState,
+  parseIgnores,
+  regressionKey,
+  regressionsIn,
 } from './merge-good-prs.mjs'
 
 const HEAD = 'd8773a000f58cf40d5cbd88741873ef0711be90c'
@@ -179,6 +183,96 @@ test('codspeed: ignores check runs of other commits', () => {
   const runs = [run('CI Done'), analysis({ sha: OLD, conclusion: 'neutral', title: '1 benchmark regressed' })]
   assert.equal(evaluateCodspeed([], runs, HEAD).ok, true)
   assert.equal(evaluateCodspeed([], [analysis({ sha: OLD, title: 'Performance Gate Passed' })], HEAD).ok, false)
+})
+
+function row(mark, name, file, change) {
+  const uri = encodeURIComponent(`${file}::${name.replaceAll('[', '%5B').replaceAll(']', '%5D')}`)
+  return `| ${mark} | [\`\` ${name} \`\`](https://app.codspeed.io/o/r/branches/t3%2Ffix?uri=${uri}&runnerMode=Simulation) | 1.5 ms | 1.6 ms | ${change} |`
+}
+
+const BENCH = 'crates/anyfiles_image/benches/image.rs'
+const regressedSummary = [
+  '`⚡ 1` improved benchmark  ',
+  '`❌ 2` regressed benchmarks  ',
+  '`✅ 112` untouched benchmarks  ',
+  '',
+  '### Performance Changes',
+  '',
+  '|     | Benchmark | `BASE` | `HEAD` | Efficiency |',
+  '| --- | --------- | ------ | ------ | ---------- |',
+  row('❌', 'image/compare_identical[Pixelmatch7]', BENCH, '-9.45%'),
+  row('❌', 'image/compare_near_identical[Pixelmatch8]', BENCH, '-8.78%'),
+  row('⚡', 'image/compare_identical[Pixelmatch6]', BENCH, '+6.54%'),
+].join('\n')
+
+test('regressions: lists the regressed benchmarks of a report', () => {
+  const regressed = regressionsIn(regressedSummary)
+  assert.equal(regressed.count, 2)
+  assert.equal(regressed.complete, true)
+  assert.deepEqual(regressed.benchmarks[0], {
+    name: 'image/compare_identical[Pixelmatch7]',
+    uri: `${BENCH}::image/compare_identical%5BPixelmatch7%5D`,
+    file: BENCH,
+    base: '1.5 ms',
+    head: '1.6 ms',
+    change: '-9.45%',
+  })
+  assert.deepEqual(regressionsIn(passedSummary), { count: 0, benchmarks: [], complete: false })
+})
+
+test('regressions: is incomplete when the table does not list every regressed benchmark', () => {
+  const missing = regressedSummary.replace('`❌ 2`', '`❌ 3`')
+  assert.equal(regressionsIn(missing).complete, false)
+  const unparsed = `${regressedSummary}\n| ❌ | something else |`
+  assert.equal(regressionsIn(unparsed.replace('`❌ 2`', '`❌ 3`')).complete, false)
+  assert.equal(regressionsIn('`❌ 1` regressed benchmark').complete, false)
+})
+
+test('codspeed review: a complete regression report can be reviewed', () => {
+  const result = evaluateCodspeed([], [...ci, analysis({ conclusion: 'neutral', title: 'Performance Regression: -4%', summary: regressedSummary })], HEAD)
+  assert.equal(result.ok, false)
+  assert.equal(result.regression.source, 'check_run')
+  assert.deepEqual(result.regression.benchmarks.map((b) => b.change), ['-9.45%', '-8.78%'])
+  const comment = codspeed(['## Merging this PR will **degrade performance by 4%**', '', ...regressedSummary.split('\n')])
+  assert.equal(evaluateCodspeed([comment], [], HEAD).regression.source, 'comment')
+  const titleOnly = evaluateCodspeed([], [analysis({ conclusion: 'neutral', title: 'Performance Regression: -3.88%' })], HEAD)
+  assert.equal(titleOnly.regression, undefined)
+  assert.match(titleOnly.detail, /lists no regressed benchmark/)
+})
+
+test('codspeed review: the key changes with the head commit and the regressed benchmarks', () => {
+  const { benchmarks } = regressionsIn(regressedSummary)
+  const key = regressionKey(HEAD, benchmarks)
+  assert.match(key, /^[0-9a-f]{16}$/)
+  assert.equal(regressionKey(HEAD, [...benchmarks].reverse()), key)
+  assert.notEqual(regressionKey(OLD, benchmarks), key)
+  assert.notEqual(regressionKey(HEAD, benchmarks.slice(1)), key)
+})
+
+test('codspeed review: ignores a reviewed regression only with the matching key', () => {
+  const codspeed = evaluateCodspeed([], [analysis({ conclusion: 'neutral', title: 'Performance Regression: -4%', summary: regressedSummary })], HEAD)
+  const key = regressionKey(HEAD, codspeed.regression.benchmarks)
+  assert.deepEqual(applyCodspeedIgnore(codspeed, key, undefined), { codspeed, applied: null })
+  const ignored = applyCodspeedIgnore(codspeed, key, key)
+  assert.equal(ignored.codspeed.ok, true)
+  assert.equal(ignored.codspeed.ignored, true)
+  assert.equal(ignored.applied.ok, true)
+  const stale = applyCodspeedIgnore(codspeed, key, '0123456789abcdef')
+  assert.equal(stale.codspeed.ok, false)
+  assert.equal(stale.applied.ok, false)
+  const titleOnly = evaluateCodspeed([], [analysis({ conclusion: 'neutral', title: '1 benchmark regressed' })], HEAD)
+  assert.equal(applyCodspeedIgnore(titleOnly, null, key).codspeed.ok, false)
+  const passed = evaluateCodspeed([], [analysis({ title: 'Performance Gate Passed' })], HEAD)
+  assert.equal(applyCodspeedIgnore(passed, null, key).applied.ok, false)
+})
+
+test('arguments: parses --ignore-codspeed', () => {
+  assert.deepEqual(parseIgnores([]), new Map())
+  const ignores = parseIgnores(['--ignore-codspeed', '312=0123456789abcdef', '--ignore-codspeed=324=fedcba9876543210'])
+  assert.deepEqual([...ignores], [[312, '0123456789abcdef'], [324, 'fedcba9876543210']])
+  for (const args of [['--ignore-codspeed'], ['--ignore-codspeed', '312'], ['--ignore-codspeed', '312=XYZ'], ['--admin'], ['--ignore-codspeed', '1=0123456789abcdef', '--ignore-codspeed', '1=fedcba9876543210']]) {
+    assert.throws(() => parseIgnores(args), undefined, args.join(' '))
+  }
 })
 
 test('CLI runs when invoked through a symlinked skill directory', (t) => {

@@ -1,7 +1,7 @@
 interface:
   display_name: "Maintain Repo"
-  short_description: "Run the repository maintenance tasks once, for example merge the good open PRs"
-  default_prompt: "Use $maintain-repo to run the maintenance tasks of this repository once: merge every open pull request from a collaborator that Codex approved with a +1 and on which CodSpeed found no regression or did not run."
+  short_description: "Run the repository maintenance tasks once: merge the good open PRs and repair your own PRs"
+  default_prompt: "Use $maintain-repo to run the maintenance tasks of this repository once: merge every open pull request from a collaborator that Codex approved with a +1 and on which CodSpeed found no regression or did not run, then run $repair-pr with a claude-sonnet-5-5 subagent on each of my open pull requests that has a merge conflict, unresolved review feedback, or failing checks."
 
 policy:
   allow_implicit_invocation: false

@@ -36,8 +36,9 @@ if (args[0] === "pr" && args[1] === "view") {
 } else if (args[0] === "api" && args[1] === "--hostname") {
   const endpoint = args.at(-1);
   if (endpoint.endsWith("/pulls/1")) result = { html_url: "https://github.com/owner/repo/pull/1", head: { sha: "a".repeat(40) }, base: { sha: "b".repeat(40) } };
-  else if (endpoint.includes("/check-runs?")) result = { total_count: 0, check_runs: [] };
+  else if (endpoint.includes("/check-runs?")) result = { total_count: (data.checkRuns || []).length, check_runs: data.checkRuns || [] };
   else if (endpoint.includes("/statuses/")) result = [];
+  else if (endpoint.includes("/issues/1/comments?")) result = data.issueComments || [];
   else throw new Error("Unexpected REST endpoint: " + endpoint);
 } else if (args[0] === "api" && args[1] === "graphql") {
   const query = args.find(arg => arg.startsWith("query=")) || "";
@@ -123,4 +124,80 @@ test("status rejects incomplete connections and repeated pagination cursors", (t
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
   }
+});
+
+const regressionSummary = [
+  "> :warning: **4 benchmarks with a significant change ran on different hardware**",
+  "",
+  "`⚡ 1` improved benchmark  ",
+  "`❌ 2` regressed benchmarks  ",
+  "",
+  "|     | Benchmark | `BASE` | `HEAD` | Efficiency |",
+  "| --- | --------- | ------ | ------ | ---------- |",
+  "| ❌ | [`` image/compare[A] ``](https://app.codspeed.io/o/r?uri=a) | 1.5 ms | 1.6 ms | -9.45% |",
+  "| ❌ | [`` image/compare[B] ``](https://app.codspeed.io/o/r?uri=b) | 2.5 ms | 2.8 ms | -8.78% |",
+  "| ⚡ | [`` image/compare[C] ``](https://app.codspeed.io/o/r?uri=c) | 1.6 ms | 1.5 ms | +6.54% |",
+  "",
+  "<sub>Comparing <code>fix</code> (aaaaaaa) with <code>main</code> (bbbbbbb)</sub>",
+].join("\n");
+const codspeedRun = (extra = {}) => ({
+  id: 10, name: "CodSpeed Performance Analysis", head_sha: "a".repeat(40), app: { id: 1, slug: "codspeed" },
+  status: "completed", conclusion: "neutral", details_url: "https://app.codspeed.io/o/r/branches/fix",
+  html_url: "https://github.com/owner/repo/runs/10",
+  output: { title: "Performance Regression: -4%", summary: regressionSummary }, ...extra,
+});
+
+test("status reports a CodSpeed regression from its check run without a failing check", (t) => {
+  const run = fixture(t, { viewer: { login: "Alice" }, pages: { first: connection([]) }, checkRuns: [
+    codspeedRun({ id: 9, output: { title: "Performance Gate Passed", summary: "" }, conclusion: "success" }),
+    codspeedRun(),
+  ] });
+  const result = run("--json");
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.checks.failing.length, 0);
+  assert.equal(report.codspeed.state, "regressed");
+  assert.equal(report.codspeed.source, "check-run");
+  assert.equal(report.codspeed.regressedCount, 2);
+  assert.deepEqual(report.codspeed.regressions.map(r => [r.benchmark, r.base, r.head, r.change]),
+    [["image/compare[A]", "1.5 ms", "1.6 ms", "-9.45%"], ["image/compare[B]", "2.5 ms", "2.8 ms", "-8.78%"]]);
+  assert.equal(report.codspeed.regressions[0].url, "https://app.codspeed.io/o/r?uri=a");
+  assert.equal(report.codspeed.improvedCount, 1);
+  assert.deepEqual(report.codspeed.warnings, ["4 benchmarks with a significant change ran on different hardware"]);
+  assert.deepEqual(report.codspeed.comparing, { headBranch: "fix", headSha: "aaaaaaa", baseBranch: "main", baseSha: "bbbbbbb" });
+  const text = run();
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /CodSpeed: regressed: Performance Regression: -4%/);
+  assert.match(text.stdout, /- image\/compare\[A\]: 1.5 ms -> 1.6 ms \(-9.45%\)/);
+});
+
+test("status classifies passed, pending, and failed CodSpeed analyses", (t) => {
+  const cases = [
+    [codspeedRun({ conclusion: "success", output: { title: "Performance Gate Passed", summary: "`✅ 12` untouched benchmarks" } }), "passed"],
+    [codspeedRun({ status: "in_progress", conclusion: null }), "pending"],
+    [codspeedRun({ conclusion: "failure", output: { title: "Analysis failed", summary: "" } }), "unknown"],
+  ];
+  for (const [checkRun, state] of cases) {
+    const run = fixture(t, { viewer: { login: "Alice" }, pages: { first: connection([]) }, checkRuns: [checkRun] });
+    const result = run("--json");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).codspeed.state, state);
+  }
+});
+
+test("status falls back to the CodSpeed comment of the head commit", (t) => {
+  const body = (sha) => `<!-- __CODSPEED_PERFORMANCE_REPORT_COMMENT__ -->\n## Merging this PR will **degrade performance by 4%**\n\n${regressionSummary.replace("(aaaaaaa)", `(${sha})`)}`;
+  const report = (comments) => {
+    const run = fixture(t, { viewer: { login: "Alice" }, pages: { first: connection([]) }, issueComments: comments });
+    const result = run("--json");
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).codspeed;
+  };
+  const head = report([{ user: { login: "codspeed[bot]" }, body: body("aaaaaaa"), html_url: "https://github.com/owner/repo/pull/1#c", created_at: "2026-01-01T00:00:00Z" }]);
+  assert.equal(head.state, "regressed");
+  assert.equal(head.source, "comment");
+  assert.equal(head.regressions.length, 2);
+  const stale = report([{ user: { login: "codspeed[bot]" }, body: body("ccccccc"), created_at: "2026-01-01T00:00:00Z" }]);
+  assert.equal(stale.state, "absent");
+  assert.equal(report([]).state, "absent");
 });

@@ -71,6 +71,7 @@ function statusCommand(rawArgs) {
       failing: failingChecks.map(formatCheck),
       total: checks.items.length,
     },
+    codspeed: checks.codspeed,
   };
 
   if (options.json) {
@@ -508,7 +509,7 @@ query($threadId: ID!, $cursor: String) {
   return comments;
 }
 
-function readChecks(prArg) { return collectChecks(prArg); }
+function readChecks(prArg) { return collectChecks(prArg, { codspeed: true }); }
 
 export function isRelevantReviewThread(thread, viewerLogin) {
   if (thread.isResolved || thread.isOutdated) {
@@ -624,6 +625,22 @@ function printStatusReport(report) {
       process.stdout.write(`  ${check.description}\n`);
     }
   }
+
+  printCodspeed(report.codspeed);
+}
+
+function printCodspeed(codspeed) {
+  if (!codspeed) return;
+  const title = codspeed.title ? `: ${codspeed.title}` : "";
+  process.stdout.write(`\nCodSpeed: ${codspeed.state}${title}\n`);
+  if (codspeed.error) process.stdout.write(`CodSpeed error: ${codspeed.error}\n`);
+  if (codspeed.link) process.stdout.write(`  ${codspeed.link}\n`);
+  for (const r of codspeed.regressions ?? []) {
+    process.stdout.write(`- ${r.benchmark}: ${r.base} -> ${r.head} (${r.change})\n`);
+  }
+  for (const warning of codspeed.warnings ?? []) {
+    process.stdout.write(`  warning: ${warning}\n`);
+  }
 }
 
 function printGlobalHelp() {
@@ -636,7 +653,7 @@ Commands:
   publish         Publish verified ordinary-PR repairs once.
   update-body     Update a PR body when needed after publication verification.
   finish-threads  Reconcile replies and resolutions after publication.
-  status          Show PR merge state, unresolved Codex bot and @me review threads, and failing checks.
+  status          Show PR merge state, unresolved Codex bot and @me review threads, failing checks, and the CodSpeed result.
   reply-thread    Reply to a GitHub review thread by node id.
   resolve-thread  Resolve a GitHub review thread by node id.
 
@@ -666,7 +683,8 @@ Options:
   -h, --help                     Show this help.
 
 Includes unresolved, non-outdated inline threads from the Codex bot and the
-authenticated GitHub user (@me).
+authenticated GitHub user (@me), and the CodSpeed result of the head commit
+(regressed, passed, pending, absent, or unknown).
 `);
 }
 

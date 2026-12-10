@@ -62,9 +62,9 @@ Each input contains exactly one of `problem`, `validation`, `stackPublication`, 
 }
 ```
 
-`kind` is `merge`, `review`, or `ci`. Merge and CI problems require a commit; use an empty `threads` array. A review problem without changes omits `commit` and uses `incorrect` or `blocked` thread dispositions. Every problem/thread requires concrete evidence. `fixed` requires a commit. Only an `incorrect` thread may include `replyBodyFile`; the finish command also confirms its finding was authored by `chatgpt-codex-connector[bot]` or `cubic-dev-ai[bot]`. For threads with both bot and `@me` comments, supply `findingCommentId` to identify the exact bot finding. `status` includes comment IDs for this purpose. A selected human comment cannot receive an optional reply. Prepare any optional explanation in English. An `@me` finding cannot receive this optional reply. Explicitly requested comments outside this exception remain a separately scoped workflow; these commands do not publish them.
+`kind` is `merge`, `review`, `ci`, or `codspeed`. Merge, CI, and CodSpeed problems require a commit; use an empty `threads` array. A `codspeed` problem is one fixed root cause of a CodSpeed regression. Record its CodSpeed measurement, or the `skipped` measurement with the reason, in `validation` next to the focused tests. A review problem without changes omits `commit` and uses `incorrect` or `blocked` thread dispositions. Every problem/thread requires concrete evidence. `fixed` requires a commit. Only an `incorrect` thread may include `replyBodyFile`; the finish command also confirms its finding was authored by `chatgpt-codex-connector[bot]` or `cubic-dev-ai[bot]`. For threads with both bot and `@me` comments, supply `findingCommentId` to identify the exact bot finding. `status` includes comment IDs for this purpose. A selected human comment cannot receive an optional reply. Prepare any optional explanation in English. An `@me` finding cannot receive this optional reply. Explicitly requested comments outside this exception remain a separately scoped workflow; these commands do not publish them.
 
-Apply the skill's **Repair scope** rules before recording repairs. Report CI failures left unfixed because they are unrelated to the PR or their relationship is unclear in the current chat with supporting evidence; do not create a `ci` problem record for them, because that record requires a repair commit. Record out-of-scope review findings as `blocked`, not `incorrect`, and leave their threads unresolved. Record any required validation failure as `failed`. Failed or skipped results do not block publication or handling fixed and incorrect threads; retain the ownership, revision and remote-publication checks.
+Apply the skill's **Repair scope** rules before recording repairs. Report CI failures and CodSpeed regressions left unfixed because they are unrelated to the PR, their relationship is unclear, or no acceptable fix exists in the current chat with supporting evidence; do not create a `ci` or `codspeed` problem record for them, because that record requires a repair commit. Record out-of-scope review findings as `blocked`, not `incorrect`, and leave their threads unresolved. Record any required validation failure as `failed`. Failed or skipped results do not block publication or handling fixed and incorrect threads; retain the ownership, revision and remote-publication checks.
 
 After all repairs, record each required final validation at the final local head:
 
@@ -112,7 +112,19 @@ node "<helper>" ci-logs --session <session> --output-dir <outside-source-directo
 
 Collect failed/cancelled Actions run/job logs only after verifying repository, current remote head SHA, and attempt. Repeated references to the same run/job/attempt share a log file. External checks return `external`; stale or inaccessible logs return `unavailable` with evidence. A complete check inventory can still contain unavailable logs; that state does not mean CI passed. Read failures and a head change during collection make the inventory incomplete. Investigate accessible external logs through `gh` separately when necessary.
 
-`status` preserves its existing JSON fields and adds `checks.complete` and `checks.exitCode`. Valid check JSON with failure exit 1 or pending exit 8 is retained. API/authentication failures, unexpected exits, and malformed JSON are reported as incomplete rather than healthy.
+`status` preserves its existing JSON fields and adds `checks.complete`, `checks.exitCode`, and `codspeed`. Valid check JSON with failure exit 1 or pending exit 8 is retained. API/authentication failures, unexpected exits, and malformed JSON are reported as incomplete rather than healthy.
+
+## Read the CodSpeed result
+
+`status` reads the CodSpeed result of the current head in the same read as the checks. The latest `CodSpeed Performance Analysis` check run of the CodSpeed app is the main result. Without it, the latest `codspeed[bot]` report comment is the result when it compares the head commit. `codspeed` has these fields:
+
+- `state`: `regressed` (CodSpeed reports at least one regressed benchmark, or its title reports a regression), `passed`, `pending` (the analysis has not completed), `absent` (no result for the head commit), or `unknown` (a failed or neutral analysis without a regression, an unknown comment format, or a read error in `error`).
+- `source` (`check-run` or `comment`), `title`, `conclusion`, `link` (the CodSpeed page), and `checkRunUrl`.
+- `regressedCount`, `improvedCount`, and `regressions`: one item for each regressed benchmark in the report table, with `benchmark`, `url`, `base`, `head`, and `change`. The report can list fewer rows than `regressedCount`; read the CodSpeed page for the others.
+- `warnings`: CodSpeed warnings such as `4 benchmarks with a significant change ran on different hardware`.
+- `comparing`: `headBranch`, `headSha`, `baseBranch`, and `baseSha` (short SHAs) of the analysis, or `null`.
+
+A regression has the conclusion `neutral` (or `failure` from a failed performance gate), so it does not make `checks.failing` non-empty by itself. The helper only reports what CodSpeed measured. The agent decides whether the PR caused a regression and whether a fix is acceptable.
 
 ## Update the PR body when needed
 

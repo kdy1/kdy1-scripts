@@ -55,12 +55,17 @@ Do not wake the thread to ask the human a question. A question or an approval re
 
 Prepare the complete final report first. Then decide whether the human has something to check.
 
-The human has **nothing to check** only when the conditions 2 to 5 of `When to settle` in [$auto-settle-t3-thread](../auto-settle-t3-thread/SKILL.md) are all true for every task of the thread. In summary:
+The human has **nothing to check** only when all of these conditions are true for every task of the thread, not only the most recent one:
 
-- The human did not ask to keep the thread open, and no task that the human asked for is unfinished.
-- Every required result is verified, or the human explicitly accepted its current state.
-- No question, decision, approval, uncertain external write, draft that waits for publication, unaccepted blocker or failure, or result that the report asks the human to inspect remains.
-- No subagent, child task, or background command of the thread is running, and you do not wait on a pull request, CI run, or other external event for the human.
+1. **Human instructions.** The human did not ask to keep the thread open, and no task that the human asked for is unfinished.
+2. **Completed work.** Every result that the work requires is verified, or the human explicitly accepted its current state.
+3. **Nothing open.** None of these remain:
+   - a question, decision, or approval that waits for the human;
+   - an external write with an uncertain outcome;
+   - Plan Mode output that waits for approval, or draft-only output that waits for publication;
+   - a blocker, failure, or incomplete step that the human did not explicitly accept;
+   - a result that the final report asks the human to inspect or act on.
+4. **No running work.** No subagent, child task, or background command of the thread is running, and you do not wait on a pull request, CI run, or other external event for the human.
 
 If you cannot establish one of these conditions, the human has something to check.
 

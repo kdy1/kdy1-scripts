@@ -1,0 +1,260 @@
+// Finds the open pull requests that the merge-good-prs task of $maintain can
+// merge, and squash-merges them.
+//
+// Usage:
+//   node <SKILL_DIR>/scripts/merge-good-prs.mjs check [--repo OWNER/REPO]
+//   node <SKILL_DIR>/scripts/merge-good-prs.mjs merge [--repo OWNER/REPO]
+//
+// Without `--repo`, the script uses the GitHub repository of the current
+// directory.
+//
+// `check` only reads. `merge` evaluates the pull requests in the same way and
+// then merges each good pull request. A pull request is good when all of these
+// conditions are true:
+//
+// - state: it is open, it is not a draft, and its base is the default branch.
+// - author: the author is a user (not a bot) with write access to the
+//   repository (the write, maintain, or admin role).
+// - codex: chatgpt-codex-connector[bot] put a +1 reaction on the pull request,
+//   and its review state says that it completed the review of the head commit
+//   with no unresolved findings.
+// - codspeed: the latest CodSpeed report is for the head commit and shows no
+//   regressed benchmark.
+//
+// The script prints one JSON object to stdout. It exits with 0 when all
+// queries succeed (and, for `merge`, every good pull request merged), with 1
+// when a good pull request did not merge, and with 2 when a query failed. A
+// failed query never gives a partial result.
+
+import { execFile } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+
+export const CODEX_LOGIN = 'chatgpt-codex-connector[bot]'
+export const CODSPEED_LOGIN = 'codspeed[bot]'
+const CODEX_STATE = /<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->/s
+const CODSPEED_MARKER = '<!-- __CODSPEED_PERFORMANCE_REPORT_COMMENT__ -->'
+const CONCURRENCY = 8
+
+function pass(detail) {
+  return { ok: true, detail }
+}
+
+function fail(detail) {
+  return { ok: false, detail }
+}
+
+function latest(comments) {
+  return [...comments].sort((a, b) => Date.parse(b.updated_at ?? b.created_at) - Date.parse(a.updated_at ?? a.created_at))[0]
+}
+
+// pr: an item of the REST pulls API.
+export function evaluateState(pr, defaultBranch) {
+  if (pr.state !== 'open') return fail(`the pull request is ${pr.state}`)
+  if (pr.draft) return fail('the pull request is a draft')
+  if (pr.base.ref !== defaultBranch) return fail(`the base is ${pr.base.ref}, not ${defaultBranch}`)
+  return pass(`open, base ${defaultBranch}`)
+}
+
+// permission: the response of the collaborator permission API, or null when
+// the API returned 404.
+export function evaluateAuthor(user, permission) {
+  if (user.type !== 'User') return fail(`${user.login} is a ${user.type}, not a user`)
+  if (!permission) return fail(`${user.login} is not a collaborator`)
+  const role = permission.role_name ?? permission.permission
+  const canPush = permission.user?.permissions?.push ?? ['admin', 'maintain', 'write'].includes(role)
+  if (!canPush) return fail(`${user.login} has the ${role} role, not write access`)
+  return pass(`${user.login} (${role})`)
+}
+
+// reactions: the +1 reactions of the pull request. comments: its issue
+// comments.
+export function evaluateCodex(reactions, comments, headSha) {
+  if (!reactions.some((r) => r.content === '+1' && r.user?.login === CODEX_LOGIN)) {
+    return fail(`no +1 reaction from ${CODEX_LOGIN}`)
+  }
+  const states = comments.filter((c) => c.user?.login === CODEX_LOGIN && CODEX_STATE.test(c.body ?? ''))
+  if (states.length === 0) return fail('no Codex review state')
+  let review
+  try {
+    review = JSON.parse(CODEX_STATE.exec(latest(states).body)[1]).code_review
+  } catch {
+    return fail('the Codex review state is not valid JSON')
+  }
+  if (!review) return fail('the Codex review state has no code review')
+  if (review.commit_sha !== headSha) {
+    return fail(`Codex reviewed ${String(review.commit_sha).slice(0, 7)}, not the head ${headSha.slice(0, 7)}`)
+  }
+  if (review.status !== 'completed') return fail(`the Codex review is ${review.status}`)
+  if (review.has_unresolved_findings !== false) return fail('the Codex review has unresolved findings')
+  return pass(`+1, reviewed ${headSha.slice(0, 7)}`)
+}
+
+// comments: the issue comments of the pull request.
+export function evaluateCodspeed(comments, headSha) {
+  const reports = comments.filter((c) => c.user?.login === CODSPEED_LOGIN && (c.body ?? '').includes(CODSPEED_MARKER))
+  if (reports.length === 0) return fail('no CodSpeed report')
+  const body = latest(reports).body
+  const commit = /Comparing <code>[^<]*<\/code> \(([0-9a-f]{7,40})\)/.exec(body)?.[1]
+  if (!commit) return fail('the CodSpeed report does not name the head commit')
+  if (!headSha.startsWith(commit)) return fail(`the CodSpeed report is for ${commit}, not the head ${headSha.slice(0, 7)}`)
+  const heading = /^## Merging this PR will (.+)$/m.exec(body)?.[1].replaceAll('*', '').trim()
+  if (!heading) return fail('the CodSpeed report has an unknown format')
+  const regressed = /`❌ (\d+)` regressed/.exec(body)?.[1]
+  if (/regress|degrade/i.test(heading) || regressed || /^\|\s*❌\s*\|/m.test(body)) {
+    return fail(`CodSpeed: ${heading}${regressed ? ` (${regressed} regressed)` : ''}`)
+  }
+  if (!/^(not alter performance|improve performance\b)/.test(heading)) {
+    return fail(`the CodSpeed report has an unknown result: ${heading}`)
+  }
+  return pass(`CodSpeed: ${heading}`)
+}
+
+async function gh(args) {
+  try {
+    const { stdout } = await execFileAsync('gh', args, { maxBuffer: 256 * 1024 * 1024 })
+    return stdout
+  } catch (error) {
+    const message = `${error.stderr ?? ''}${error.stdout ?? ''}`.trim() || error.message
+    throw Object.assign(new Error(`gh ${args.join(' ')}: ${message}`), { output: message })
+  }
+}
+
+async function api(path) {
+  return JSON.parse(await gh(['api', path]))
+}
+
+async function apiAll(path) {
+  const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', path]))
+  return pages.flat()
+}
+
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length)
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await fn(items[index])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return results
+}
+
+async function resolveRepo(repo) {
+  const args = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
+  if (repo) args.push(repo)
+  const view = JSON.parse(await gh(args))
+  return { repo: view.nameWithOwner, defaultBranch: view.defaultBranchRef.name }
+}
+
+export async function evaluate(repo, defaultBranch) {
+  const pulls = await apiAll(`repos/${repo}/pulls?state=open&per_page=100`)
+  const permissions = new Map()
+  const permissionOf = (login) => {
+    if (!permissions.has(login)) {
+      permissions.set(
+        login,
+        api(`repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`).catch((error) => {
+          if (/HTTP 404/.test(error.output ?? '')) return null
+          throw error
+        }),
+      )
+    }
+    return permissions.get(login)
+  }
+
+  const results = await mapLimit(
+    pulls.sort((a, b) => a.number - b.number),
+    CONCURRENCY,
+    async (pr) => {
+      const headSha = pr.head.sha
+      const [permission, reactions, comments] = await Promise.all([
+        pr.user.type === 'User' ? permissionOf(pr.user.login) : null,
+        apiAll(`repos/${repo}/issues/${pr.number}/reactions?content=%2B1&per_page=100`),
+        apiAll(`repos/${repo}/issues/${pr.number}/comments?per_page=100`),
+      ])
+      const checks = {
+        state: evaluateState(pr, defaultBranch),
+        author: evaluateAuthor(pr.user, permission),
+        codex: evaluateCodex(reactions, comments, headSha),
+        codspeed: evaluateCodspeed(comments, headSha),
+      }
+      return {
+        number: pr.number,
+        title: pr.title,
+        url: pr.html_url,
+        author: pr.user.login,
+        headSha,
+        good: Object.values(checks).every((c) => c.ok),
+        checks,
+      }
+    },
+  )
+  return results
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function merge(repo, pr) {
+  const args = ['pr', 'merge', String(pr.number), '--repo', repo, '--squash', '--match-head-commit', pr.headSha]
+  let output = ''
+  // A merge of an earlier pull request in this run can change the base
+  // branch. Try again after a short wait.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      output = (await gh(args)).trim()
+      break
+    } catch (error) {
+      output = error.output ?? error.message
+      if (!/Base branch was modified/i.test(output) || attempt === 3) break
+      await sleep(2000 * attempt)
+    }
+  }
+  const after = await api(`repos/${repo}/pulls/${pr.number}`)
+  if (after.merged) {
+    return { outcome: 'merged', mergeCommitSha: after.merge_commit_sha, mergedBy: after.merged_by?.login ?? null }
+  }
+  return { outcome: 'not_merged', state: after.state, headSha: after.head.sha, error: output }
+}
+
+async function main(argv) {
+  const [command, ...rest] = argv
+  let repoArg = null
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--repo' && rest[i + 1]) repoArg = rest[++i]
+    else throw new Error(`unknown argument: ${rest[i]}`)
+  }
+  if (command !== 'check' && command !== 'merge') {
+    throw new Error('usage: merge-good-prs.mjs <check|merge> [--repo OWNER/REPO]')
+  }
+
+  const { repo, defaultBranch } = await resolveRepo(repoArg)
+  const pullRequests = await evaluate(repo, defaultBranch)
+  let exitCode = 0
+  if (command === 'merge') {
+    // Merge one at a time: each merge changes the base branch.
+    for (const pr of pullRequests.filter((p) => p.good)) {
+      pr.merge = await merge(repo, pr)
+      if (pr.merge.outcome !== 'merged') exitCode = 1
+    }
+  }
+  const good = pullRequests.filter((p) => p.good).length
+  console.log(JSON.stringify({ command, repo, defaultBranch, open: pullRequests.length, good, pullRequests }, null, 2))
+  return exitCode
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code
+    },
+    (error) => {
+      console.error(error.message)
+      process.exitCode = 2
+    },
+  )
+}

@@ -19,8 +19,9 @@
 // - codex: chatgpt-codex-connector[bot] put a +1 reaction on the pull request,
 //   and its review state says that it completed the review of the head commit
 //   with no unresolved findings.
-// - codspeed: the latest CodSpeed report is for the head commit and shows no
-//   regressed benchmark.
+// - codspeed: the CodSpeed result for the head commit shows no regressed
+//   benchmark, or CodSpeed did not run on the head commit. See
+//   evaluateCodspeed.
 //
 // The script prints one JSON object to stdout. It exits with 0 when all
 // queries succeed (and, for `merge`, every good pull request merged), with 1
@@ -35,6 +36,7 @@ const execFileAsync = promisify(execFile)
 
 export const CODEX_LOGIN = 'chatgpt-codex-connector[bot]'
 export const CODSPEED_LOGIN = 'codspeed[bot]'
+export const CODSPEED_APP = 'codspeed'
 const CODEX_STATE = /<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->/s
 const CODSPEED_MARKER = '<!-- __CODSPEED_PERFORMANCE_REPORT_COMMENT__ -->'
 const CONCURRENCY = 8
@@ -93,24 +95,72 @@ export function evaluateCodex(reactions, comments, headSha) {
   return pass(`+1, reviewed ${headSha.slice(0, 7)}`)
 }
 
-// comments: the issue comments of the pull request.
-export function evaluateCodspeed(comments, headSha) {
+// The number of regressed benchmarks in a CodSpeed report, or 0. A report
+// lists them as a "`❌ 2` regressed benchmarks" badge and as table rows that
+// start with ❌.
+function regressionsIn(text) {
+  const count = Number(/`❌ (\d+)` regressed/.exec(text)?.[1] ?? 0)
+  return count > 0 ? count : /^\|\s*❌\s*\|/m.test(text) ? 1 : 0
+}
+
+// The result of the latest CodSpeed comment, or null when no comment reports
+// on the head commit. CodSpeed does not always comment, for example when no
+// benchmark changed.
+function evaluateCodspeedComment(comments, headSha) {
   const reports = comments.filter((c) => c.user?.login === CODSPEED_LOGIN && (c.body ?? '').includes(CODSPEED_MARKER))
-  if (reports.length === 0) return fail('no CodSpeed report')
+  if (reports.length === 0) return null
   const body = latest(reports).body
   const commit = /Comparing <code>[^<]*<\/code> \(([0-9a-f]{7,40})\)/.exec(body)?.[1]
-  if (!commit) return fail('the CodSpeed report does not name the head commit')
-  if (!headSha.startsWith(commit)) return fail(`the CodSpeed report is for ${commit}, not the head ${headSha.slice(0, 7)}`)
+  if (!commit || !headSha.startsWith(commit)) return null
   const heading = /^## Merging this PR will (.+)$/m.exec(body)?.[1].replaceAll('*', '').trim()
-  if (!heading) return fail('the CodSpeed report has an unknown format')
-  const regressed = /`❌ (\d+)` regressed/.exec(body)?.[1]
-  if (/regress|degrade/i.test(heading) || regressed || /^\|\s*❌\s*\|/m.test(body)) {
-    return fail(`CodSpeed: ${heading}${regressed ? ` (${regressed} regressed)` : ''}`)
+  if (!heading) return fail('the CodSpeed comment has an unknown format')
+  const regressed = regressionsIn(body)
+  if (/regress|degrade/i.test(heading) || regressed > 0) {
+    return fail(`CodSpeed comment: ${heading}${regressed > 0 ? ` (${regressed} regressed)` : ''}`)
   }
   if (!/^(not alter performance|improve performance\b)/.test(heading)) {
-    return fail(`the CodSpeed report has an unknown result: ${heading}`)
+    return fail(`the CodSpeed comment has an unknown result: ${heading}`)
   }
-  return pass(`CodSpeed: ${heading}`)
+  return pass(`CodSpeed comment: ${heading}`)
+}
+
+// comments: the issue comments of the pull request. checkRuns: the check runs
+// of the head commit.
+//
+// 1. The check run of the CodSpeed app is the main result. CodSpeed creates
+//    it for each analysis, also when it does not comment.
+// 2. Without a check run, a CodSpeed comment on the head commit is the result.
+// 3. Without both, CodSpeed did not run, for example because the change does
+//    not touch the benchmarked code. This passes only when every check run of
+//    the head commit is complete, and no CodSpeed job ran: a job that ran must
+//    give a result, and a running workflow can still start CodSpeed.
+export function evaluateCodspeed(comments, checkRuns, headSha) {
+  const runs = checkRuns.filter((r) => r.head_sha === headSha)
+  const analysis = runs.filter((r) => r.app?.slug === CODSPEED_APP).sort((a, b) => b.id - a.id)[0]
+  if (analysis) {
+    const title = analysis.output?.title ?? analysis.name
+    if (analysis.status !== 'completed') return fail(`the CodSpeed analysis is ${analysis.status}`)
+    const regressed = regressionsIn(analysis.output?.summary ?? '')
+    if (analysis.conclusion !== 'success' || /regress|degrade/i.test(title) || regressed > 0) {
+      return fail(`CodSpeed: ${title} (${analysis.conclusion}${regressed > 0 ? `, ${regressed} regressed` : ''})`)
+    }
+    return pass(`CodSpeed: ${title}`)
+  }
+
+  const comment = evaluateCodspeedComment(comments, headSha)
+  if (comment) return comment
+
+  if (runs.length === 0) return fail('no CodSpeed result, and no check has run on the head commit')
+  const running = runs.filter((r) => r.status !== 'completed')
+  if (running.length > 0) {
+    return fail(`no CodSpeed result yet, and ${running.length} checks are still running: ${running.map((r) => r.name).join(', ')}`)
+  }
+  const jobs = runs.filter((r) => /codspeed/i.test(r.name))
+  const ran = jobs.filter((r) => r.conclusion !== 'skipped')
+  if (ran.length > 0) {
+    return fail(`no CodSpeed result, but CodSpeed jobs ran: ${ran.map((r) => `${r.name} (${r.conclusion})`).join(', ')}`)
+  }
+  return pass(`CodSpeed did not run on the head commit${jobs.length > 0 ? ' (its jobs were skipped)' : ''}`)
 }
 
 // GH_REPO would make gh use another repository than the current checkout.
@@ -133,6 +183,11 @@ async function api(path) {
 async function apiAll(path) {
   const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', path]))
   return pages.flat()
+}
+
+async function checkRunsOf(repo, sha) {
+  const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${repo}/commits/${sha}/check-runs?per_page=100`]))
+  return pages.flatMap((page) => page.check_runs)
 }
 
 async function mapLimit(items, limit, fn) {
@@ -180,16 +235,17 @@ export async function evaluate(repo, defaultBranch) {
     CONCURRENCY,
     async (pr) => {
       const headSha = pr.head.sha
-      const [permission, reactions, comments] = await Promise.all([
+      const [permission, reactions, comments, checkRuns] = await Promise.all([
         pr.user.type === 'User' ? permissionOf(pr.user.login) : null,
         apiAll(`repos/${repo}/issues/${pr.number}/reactions?content=%2B1&per_page=100`),
         apiAll(`repos/${repo}/issues/${pr.number}/comments?per_page=100`),
+        checkRunsOf(repo, headSha),
       ])
       const checks = {
         state: evaluateState(pr, defaultBranch),
         author: evaluateAuthor(pr.user, permission),
         codex: evaluateCodex(reactions, comments, headSha),
-        codspeed: evaluateCodspeed(comments, headSha),
+        codspeed: evaluateCodspeed(comments, checkRuns, headSha),
       }
       return {
         number: pr.number,

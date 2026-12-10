@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   CODEX_LOGIN,
+  CODSPEED_APP,
   CODSPEED_LOGIN,
   evaluateAuthor,
   evaluateCodex,
@@ -76,38 +77,101 @@ test('codex: uses the latest review state', () => {
   assert.equal(evaluateCodex(plusOne, [older, codexState(clean, '2026-12-10T03:00:00Z')], HEAD).ok, true)
 })
 
-test('codspeed: accepts reports with no regression', () => {
+test('codspeed comment: accepts reports with no regression', () => {
   const unchanged = codspeed(['## Merging this PR will **not alter performance**', '', '`✅ 38` untouched benchmarks  ', '`🆕 1` new benchmark  '])
-  assert.deepEqual(evaluateCodspeed([unchanged], HEAD), { ok: true, detail: 'CodSpeed: not alter performance' })
+  assert.deepEqual(evaluateCodspeed([unchanged], [], HEAD), { ok: true, detail: 'CodSpeed comment: not alter performance' })
   const improved = codspeed(['## Merging this PR will **improve performance by ×2.5**', '', '`⚡ 3` improved benchmarks  ', '| ⚡ | [`a`](x) | 2 ms | 1 ms | ×2 |'])
-  assert.equal(evaluateCodspeed([improved], HEAD).ok, true)
+  assert.equal(evaluateCodspeed([improved], [], HEAD).ok, true)
 })
 
-test('codspeed: rejects reports with a regression', () => {
+test('codspeed comment: rejects reports with a regression', () => {
   for (const lines of [
     ['## Merging this PR will regress 2 benchmarks'],
     ['## Merging this PR will **degrade performance by 9%**'],
     ['## Merging this PR will **improve performance by 10%**', '', '`⚡ 3` improved benchmarks  ', '`❌ 1` regressed benchmark  '],
     ['## Merging this PR will **improve performance by 10%**', '', '| ❌ | [`a`](x) | 1 ms | 2 ms | -50% |'],
   ]) {
-    assert.equal(evaluateCodspeed([codspeed(lines)], HEAD).ok, false, lines.join('\n'))
+    assert.equal(evaluateCodspeed([codspeed(lines)], [], HEAD).ok, false, lines.join('\n'))
   }
 })
 
-test('codspeed: needs a known report for the head commit', () => {
-  assert.equal(evaluateCodspeed([], HEAD).ok, false)
+test('codspeed comment: needs a known report for the head commit', () => {
+  assert.equal(evaluateCodspeed([], [], HEAD).ok, false)
   const unchanged = ['## Merging this PR will **not alter performance**']
-  assert.equal(evaluateCodspeed([codspeed(unchanged, OLD.slice(0, 7))], HEAD).ok, false)
-  assert.equal(evaluateCodspeed([codspeed(['## Merging this PR will be decided later'])], HEAD).ok, false)
+  assert.equal(evaluateCodspeed([codspeed(unchanged, OLD.slice(0, 7))], [], HEAD).ok, false)
+  assert.equal(evaluateCodspeed([codspeed(['## Merging this PR will be decided later'])], [], HEAD).ok, false)
   const installed = { user: { login: CODSPEED_LOGIN }, body: '<!-- __CODSPEED_PERFORMANCE_REPORT_COMMENT__ -->\n## Congrats! CodSpeed is installed 🎉' }
-  assert.equal(evaluateCodspeed([installed], HEAD).ok, false)
+  assert.equal(evaluateCodspeed([installed], [], HEAD).ok, false)
   const impostor = { ...codspeed(unchanged), user: { login: 'mallory' } }
-  assert.equal(evaluateCodspeed([impostor], HEAD).ok, false)
+  assert.equal(evaluateCodspeed([impostor], [], HEAD).ok, false)
 })
 
-test('codspeed: uses the latest report', () => {
+test('codspeed comment: uses the latest report', () => {
   const older = codspeed(['## Merging this PR will regress 1 benchmark'], HEAD.slice(0, 7), '2026-12-10T01:00:00Z')
   const newer = codspeed(['## Merging this PR will **not alter performance**'], HEAD.slice(0, 7), '2026-12-10T02:00:00Z')
-  assert.equal(evaluateCodspeed([older, newer], HEAD).ok, true)
-  assert.equal(evaluateCodspeed([newer, { ...older, updated_at: '2026-12-10T03:00:00Z' }], HEAD).ok, false)
+  assert.equal(evaluateCodspeed([older, newer], [], HEAD).ok, true)
+  assert.equal(evaluateCodspeed([newer, { ...older, updated_at: '2026-12-10T03:00:00Z' }], [], HEAD).ok, false)
+})
+
+function run(name, { status = 'completed', conclusion = 'success', app = 'github-actions', id = 1, title = null, summary = '', sha = HEAD } = {}) {
+  return { id, name, status, conclusion, head_sha: sha, app: { slug: app }, output: { title, summary } }
+}
+
+function analysis(options) {
+  return run('CodSpeed Performance Analysis', { app: CODSPEED_APP, ...options })
+}
+
+const passedSummary = '  `✅ 38` untouched benchmarks   `⏩ 313` skipped benchmarks[^skipped]  '
+const ci = [run('CI Done'), run('Rust'), run('CodSpeed (anyfiles_audio)')]
+
+test('codspeed check run: accepts a passed analysis without a comment', () => {
+  const runs = [...ci, analysis({ title: 'Performance Gate Passed', summary: passedSummary })]
+  assert.deepEqual(evaluateCodspeed([], runs, HEAD), { ok: true, detail: 'CodSpeed: Performance Gate Passed' })
+})
+
+test('codspeed check run: rejects a regression', () => {
+  for (const options of [
+    { conclusion: 'neutral', title: 'Performance Regression: -3.88%' },
+    { conclusion: 'neutral', title: '1 benchmark regressed' },
+    { conclusion: 'failure', title: 'Performance Gate Failed' },
+    { title: 'Performance Gate Passed', summary: '`⚡ 3` improved benchmarks   `❌ 2` regressed benchmarks  ' },
+    { title: 'Performance Gate Passed', summary: '| ❌ | [`a`](x) | 1 ms | 2 ms | -50% |' },
+  ]) {
+    assert.equal(evaluateCodspeed([], [...ci, analysis(options)], HEAD).ok, false, JSON.stringify(options))
+  }
+})
+
+test('codspeed check run: waits for a running analysis', () => {
+  const runs = [...ci, analysis({ status: 'in_progress', conclusion: null })]
+  assert.equal(evaluateCodspeed([], runs, HEAD).ok, false)
+})
+
+test('codspeed check run: uses the latest analysis over a comment', () => {
+  const regressed = codspeed(['## Merging this PR will regress 1 benchmark'])
+  const runs = [analysis({ id: 1, conclusion: 'neutral', title: '1 benchmark regressed' }), analysis({ id: 2, title: 'Performance Gate Passed' })]
+  assert.equal(evaluateCodspeed([regressed], runs, HEAD).ok, true)
+  const unchanged = codspeed(['## Merging this PR will **not alter performance**'])
+  assert.equal(evaluateCodspeed([unchanged], [analysis({ conclusion: 'neutral', title: '1 benchmark regressed' })], HEAD).ok, false)
+})
+
+test('codspeed not run: passes when every check is complete and no CodSpeed job ran', () => {
+  const runs = [run('CI Done'), run('Rust'), run('Python (${{ matrix.os }})', { conclusion: 'skipped' })]
+  assert.deepEqual(evaluateCodspeed([], runs, HEAD), { ok: true, detail: 'CodSpeed did not run on the head commit' })
+  const skipped = [...runs, run('CodSpeed (${{ matrix.crate }})', { conclusion: 'skipped' })]
+  assert.equal(evaluateCodspeed([], skipped, HEAD).ok, true)
+  const stale = codspeed(['## Merging this PR will regress 1 benchmark'], OLD.slice(0, 7))
+  assert.equal(evaluateCodspeed([stale], runs, HEAD).ok, true)
+})
+
+test('codspeed not run: fails while a result can still come', () => {
+  assert.equal(evaluateCodspeed([], [], HEAD).ok, false)
+  assert.equal(evaluateCodspeed([], [run('CI Done'), run('Rust', { status: 'in_progress', conclusion: null })], HEAD).ok, false)
+  assert.equal(evaluateCodspeed([], [run('CI Done'), run('CodSpeed (anyfiles_audio)')], HEAD).ok, false)
+  assert.equal(evaluateCodspeed([], [run('CI Done'), run('CodSpeed (anyfiles_audio)', { conclusion: 'failure' })], HEAD).ok, false)
+})
+
+test('codspeed: ignores check runs of other commits', () => {
+  const runs = [run('CI Done'), analysis({ sha: OLD, conclusion: 'neutral', title: '1 benchmark regressed' })]
+  assert.equal(evaluateCodspeed([], runs, HEAD).ok, true)
+  assert.equal(evaluateCodspeed([], [analysis({ sha: OLD, title: 'Performance Gate Passed' })], HEAD).ok, false)
 })

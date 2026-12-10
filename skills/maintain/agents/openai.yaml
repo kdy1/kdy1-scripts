@@ -1,7 +1,7 @@
 interface:
   display_name: "Maintain"
   short_description: "Run the repository maintenance tasks once, for example merge the good open PRs"
-  default_prompt: "Use $maintain to run the maintenance tasks of this repository once: merge every open pull request from a collaborator that Codex approved with a +1 and whose CodSpeed report shows no regression."
+  default_prompt: "Use $maintain to run the maintenance tasks of this repository once: merge every open pull request from a collaborator that Codex approved with a +1 and on which CodSpeed found no regression or did not run."
 
 policy:
   allow_implicit_invocation: false

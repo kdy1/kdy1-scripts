@@ -3,6 +3,7 @@ import { existsSync, realpathSync, readFileSync, mkdirSync, writeFileSync, renam
 import { dirname, resolve, relative, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { canonicalPr } from '../stack-coordination.mjs';
+import { evaluateCodspeed } from './codspeed.mjs';
 
 export function assert(condition, message) { if (!condition) throw new Error(message); }
 export function run(command, args, allowFailure = false) {
@@ -42,7 +43,10 @@ export function readPR(pr) {
     headRepository: `${identity.host}/${data.head.repo.full_name}`.toLowerCase(), baseBranch: data.base.ref,
     baseSha: data.base.sha, headSlug: data.head.repo.full_name };
 }
-export function readChecks(pr) {
+// With { codspeed: true }, the result also has `codspeed`: the CodSpeed
+// result of the head commit (see codspeed.mjs). It is read inside the same
+// head-SHA guard as the checks.
+export function readChecks(pr, options = {}) {
   try {
     const identity = /^\d+$/.test(String(pr)) ? prIdentity(json('gh', ['pr', 'view', String(pr), '--json', 'url']).url) : prIdentity(pr);
     const endpoint = `repos/${identity.slug}/pulls/${identity.number}`;
@@ -68,6 +72,7 @@ export function readChecks(pr) {
       statuses.push(...data);
       if (data.length < 100) break;
     }
+    const codspeed = options.codspeed ? evaluateCodspeed(runs, () => readIssueComments(identity), sha) : undefined;
     const after = api(identity.host, endpoint);
     assert(prIdentity(after.html_url).url === identity.url && after.head?.sha === sha && after.base?.sha === before.base?.sha, 'PR head or base changed while reading checks');
     const latestRuns = new Map();
@@ -94,8 +99,22 @@ export function readChecks(pr) {
         link: status.target_url ?? null, workflow: null, startedAt: status.created_at ?? null, completedAt: status.updated_at ?? null, description: status.description ?? null })),
     ];
     const exitCode = items.some(isFailingCheck) ? 1 : items.some(x => x.bucket === 'pending') ? 8 : 0;
-    return { items, error: null, complete: true, exitCode };
-  } catch (error) { return { items: [], error: error.message, complete: false, exitCode: 1 }; }
+    return { items, error: null, complete: true, exitCode, ...(options.codspeed ? { codspeed } : {}) };
+  } catch (error) {
+    return { items: [], error: error.message, complete: false, exitCode: 1,
+      ...(options.codspeed ? { codspeed: { state: 'unknown', error: error.message, regressedCount: null, regressions: [], warnings: [] } } : {}) };
+  }
+}
+function readIssueComments(identity) {
+  const comments = [];
+  for (let page = 1; ; page++) {
+    assert(page <= 10000, 'Issue-comment pagination limit exceeded');
+    const data = api(identity.host, `repos/${identity.slug}/issues/${identity.number}/comments?per_page=100&page=${page}`);
+    assert(Array.isArray(data), 'Incomplete issue-comment page');
+    comments.push(...data);
+    if (data.length < 100) break;
+  }
+  return comments;
 }
 function checkBucket(state) {
   if (['failure', 'error', 'cancelled', 'timed_out', 'action_required', 'stale'].includes(state)) return 'fail';

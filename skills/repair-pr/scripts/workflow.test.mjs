@@ -84,6 +84,7 @@ else if (a[0] === 'api') {
    const page=Number(endpoint.match(/[?&]page=(\\d+)/)?.[1]||1);
    emit((d.statusesPages??[d.statuses??[]])[page-1]??[]);
  }
+ else if(/issues\\/\\d+\\/comments\\?/.test(endpoint)) emit(d.issueComments||[]);
  else if(endpoint.includes('pulls?')) emit(d.relationships||[]);
  else if(endpoint.includes('actions/runs/')) emit({head_sha:d.runHead||d.remote,repository:{full_name:d.runRepo||'owner/repo'},run_attempt:1});
  else if(endpoint.includes('actions/jobs/')) emit({head_sha:d.remote,run_id:42,run_attempt:1});
@@ -243,6 +244,14 @@ test('session rejects source paths, preexisting ahead commits, duplicate and unr
   const duplicate=f.record({problem:{id:'other',kind:'ci',commit:sha,evidence:'cause',threads:[],validation:[f.validation(sha)]}});assert.match(duplicate.stderr,/share a commit/);
   f.commit('unrecorded');assert.match(f.run('session','verify','--file',f.session).stderr,/Unrecorded/);
   assert.equal(f.run('session','init','--file',join(f.root,'ahead.json')).status,1);
+});
+test('session records a CodSpeed regression repair only with a commit', t => {
+  const f=fixture(t);f.init();
+  assert.match(f.record({problem:{id:'perf',kind:'codspeed',evidence:'benchmark regressed',threads:[]}}).stderr,/CodSpeed repairs require a commit/);
+  const sha=f.commit('perf');
+  assert.equal(f.record({problem:{id:'perf',kind:'codspeed',commit:sha,evidence:'the PR added an allocation in the hot loop',threads:[],validation:[f.validation(sha)]}}).status,0);
+  assert.equal(f.record({validation:f.validation(sha)}).status,0);
+  assert.equal(f.run('session','verify','--file',f.session).status,0);
 });
 test('session records preserve separate problems, block duplicate threads, and clear stale final validation', t => {
   const f=fixture(t);f.init();f.repair([{id:'PRRT_one',disposition:'fixed',evidence:'fixed root cause'}]);const sha=f.commit('second');

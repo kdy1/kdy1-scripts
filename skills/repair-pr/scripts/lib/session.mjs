@@ -69,12 +69,12 @@ export function verifySession(s, final = false) {
   for (const mapping of replay) assert(s.problems.some(p => p.id === mapping.problemId && p.commit), 'Unknown repair in replay mapping');
   for (const p of s.problems) {
     assert(typeof p.id === 'string' && p.id.trim() && !ids.has(p.id), 'Duplicate or missing problem id'); ids.add(p.id);
-    assert(['merge', 'review', 'ci'].includes(p.kind) && typeof p.evidence === 'string' && p.evidence.trim(), 'Problem requires kind and evidence');
+    assert(['merge', 'review', 'ci', 'codspeed'].includes(p.kind) && typeof p.evidence === 'string' && p.evidence.trim(), 'Problem requires kind and evidence');
     assert(Array.isArray(p.threads), 'Problem threads must be an array');
     if (p.commit) {
       sha(p.commit); assert(!commits.has(p.commit), 'Independent problems cannot share a commit'); commits.add(p.commit);
       validations(p.validation, p.commit);
-    } else assert(p.kind === 'review', 'Merge/CI repairs require a commit');
+    } else assert(p.kind === 'review', 'Merge, CI, and CodSpeed repairs require a commit');
     for (const t of p.threads) {
       assert(typeof t.id === 'string' && t.id.trim() && !threads.has(t.id), 'Duplicate or invalid thread id'); threads.add(t.id);
       assert(['fixed', 'incorrect', 'blocked'].includes(t.disposition) && typeof t.evidence === 'string' && t.evidence.trim(), 'Thread requires disposition and evidence');

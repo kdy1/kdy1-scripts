@@ -2,11 +2,12 @@
 // merge, and squash-merges them.
 //
 // Usage:
-//   node <SKILL_DIR>/scripts/merge-good-prs.mjs check [--repo OWNER/REPO]
-//   node <SKILL_DIR>/scripts/merge-good-prs.mjs merge [--repo OWNER/REPO]
+//   node <SKILL_DIR>/scripts/merge-good-prs.mjs check
+//   node <SKILL_DIR>/scripts/merge-good-prs.mjs merge
 //
-// Without `--repo`, the script uses the GitHub repository of the current
-// directory.
+// The script works only on the GitHub repository of the Git checkout in the
+// current directory. It has no option to select another repository, and it
+// ignores the GH_REPO environment variable.
 //
 // `check` only reads. `merge` evaluates the pull requests in the same way and
 // then merges each good pull request. A pull request is good when all of these
@@ -112,9 +113,12 @@ export function evaluateCodspeed(comments, headSha) {
   return pass(`CodSpeed: ${heading}`)
 }
 
+// GH_REPO would make gh use another repository than the current checkout.
+const { GH_REPO: _ignored, ...GH_ENV } = process.env
+
 async function gh(args) {
   try {
-    const { stdout } = await execFileAsync('gh', args, { maxBuffer: 256 * 1024 * 1024 })
+    const { stdout } = await execFileAsync('gh', args, { env: GH_ENV, maxBuffer: 256 * 1024 * 1024 })
     return stdout
   } catch (error) {
     const message = `${error.stderr ?? ''}${error.stdout ?? ''}`.trim() || error.message
@@ -144,10 +148,14 @@ async function mapLimit(items, limit, fn) {
   return results
 }
 
-async function resolveRepo(repo) {
-  const args = ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']
-  if (repo) args.push(repo)
-  const view = JSON.parse(await gh(args))
+// The GitHub repository of the checkout in the current directory.
+async function resolveRepo() {
+  try {
+    await execFileAsync('git', ['rev-parse', '--show-toplevel'])
+  } catch {
+    throw new Error('run this script in a Git checkout of the repository to maintain')
+  }
+  const view = JSON.parse(await gh(['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef']))
   return { repo: view.nameWithOwner, defaultBranch: view.defaultBranchRef.name }
 }
 
@@ -223,16 +231,11 @@ async function merge(repo, pr) {
 
 async function main(argv) {
   const [command, ...rest] = argv
-  let repoArg = null
-  for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === '--repo' && rest[i + 1]) repoArg = rest[++i]
-    else throw new Error(`unknown argument: ${rest[i]}`)
-  }
-  if (command !== 'check' && command !== 'merge') {
-    throw new Error('usage: merge-good-prs.mjs <check|merge> [--repo OWNER/REPO]')
+  if ((command !== 'check' && command !== 'merge') || rest.length > 0) {
+    throw new Error('usage: merge-good-prs.mjs <check|merge>')
   }
 
-  const { repo, defaultBranch } = await resolveRepo(repoArg)
+  const { repo, defaultBranch } = await resolveRepo()
   const pullRequests = await evaluate(repo, defaultBranch)
   let exitCode = 0
   if (command === 'merge') {

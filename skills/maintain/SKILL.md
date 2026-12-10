@@ -1,14 +1,14 @@
 ---
 name: maintain
-description: "Run the maintenance tasks of the current GitHub repository one time. The tasks are: merge-good-prs (squash-merge every open pull request that a collaborator with write access opened, that Codex approved with a +1 reaction, and whose CodSpeed report shows no regression). Use only when a human explicitly invokes $maintain or /maintain."
-argument-hint: "[task names] [dry run] [OWNER/REPO]"
+description: "Run the maintenance tasks of the GitHub repository in which it is invoked, one time. The tasks are: merge-good-prs (squash-merge every open pull request that a collaborator with write access opened, that Codex approved with a +1 reaction, and whose CodSpeed report shows no regression). Use only when a human explicitly invokes $maintain or /maintain."
+argument-hint: "[task names] [dry run]"
 disable-model-invocation: true
 ---
 
 # Maintain
 
-Run the maintenance tasks of a GitHub repository one time, and report the
-results.
+Run the maintenance tasks of the GitHub repository in which this skill is
+invoked one time, and report the results.
 
 Start only when a human invokes this skill directly. Do not start it from
 another skill, an agent, a schedule, or an automation. The invocation
@@ -19,13 +19,14 @@ This is a one-time run. Do not wait for checks, reviews, or bots, do not poll,
 and do not schedule a later run. A pull request that is not ready now is
 reported, and the next run can handle it.
 
-## Select the repository and the tasks
+## Select the tasks
 
-The target is the repository that the human names, as `OWNER/REPO` or a URL.
-Otherwise, it is the GitHub repository of the current checkout. Pass a named
-repository to each script with `--repo OWNER/REPO`. If there is no named
-repository and the current directory is not in a GitHub checkout, ask for the
-repository.
+The target is always the GitHub repository of the current checkout: the
+repository in which the human invoked this skill. Run the scripts from that
+checkout. Do not run a task on another repository, even when the human names
+one. If the current directory is not in a checkout of a GitHub repository,
+stop and tell the human to invoke the skill in the checkout of the repository
+to maintain.
 
 | Task | What it does |
 | ---- | ------------ |
@@ -67,13 +68,13 @@ as `good`.
 For a dry run, run the read-only check:
 
 ```sh
-node <SKILL_DIR>/scripts/merge-good-prs.mjs check [--repo OWNER/REPO]
+node <SKILL_DIR>/scripts/merge-good-prs.mjs check
 ```
 
 Otherwise, check and merge in one command:
 
 ```sh
-node <SKILL_DIR>/scripts/merge-good-prs.mjs merge [--repo OWNER/REPO]
+node <SKILL_DIR>/scripts/merge-good-prs.mjs merge
 ```
 
 The script prints one JSON object. Each item of `pullRequests` has `good`,
@@ -121,8 +122,7 @@ repository. For each task, give the result in a short form:
 ## Add a task
 
 To add a task, add a row to the table in
-[Select the repository and the tasks](#select-the-repository-and-the-tasks)
-and a section with the same name. Describe the conditions, the commands, the
+[Select the tasks](#select-the-tasks) and a section with the same name. Describe the conditions, the commands, the
 read-only mode, the limits, and the report of the task. Put a script that the
 task uses in `scripts/`, and test its decisions in a `*.test.mjs` file next
 to it. Update the `description` in the front matter, `agents/openai.yaml`,

@@ -1,0 +1,7 @@
+interface:
+  display_name: "Parallel PRs"
+  short_description: "Split changes into standalone PRs and stacked PR chains"
+  default_prompt: "Use $parallel-prs. Split the PRs appropriately. Group dependent changes into stacked PRs, and split independent changes into standalone PRs."
+
+policy:
+  allow_implicit_invocation: false

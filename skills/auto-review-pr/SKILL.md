@@ -123,7 +123,7 @@ Write the review in English, unless the pull request conversation uses another l
      --output /absolute/path/review-out/review.json
    ```
 
-   - Name the coordinator (you) and each Review Once reviewer that completed, with the model from the delegation records, for example `reviewer: codex/gpt-6.2-astra`. Take the harness and models from trusted runtime metadata and the Review Once `targets` output. Write `unknown` for a value that you cannot establish.
+   - Name the coordinator (you) and each Review Once reviewer that completed, with the model from the delegation records, for example `reviewer: codex/gpt-6.3-astra`. Take the harness and models from trusted runtime metadata and the Review Once `targets` output. Write `unknown` for a value that you cannot establish.
    - Follow the Auto Post Text failure rules. If the outcome is uncertain, look at the pull request reviews before you try again.
 5. Run the Review Once cleanup: `python3 <review-once>/scripts/review_once.py cleanup <manifest>`.
 

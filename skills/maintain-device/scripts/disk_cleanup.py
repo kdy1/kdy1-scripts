@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 
 GB = 1000 ** 3
@@ -285,6 +286,14 @@ def worktree_blocker(path, worktrees):
     return None
 
 
+def initialized_submodules(path):
+    code, output = git_output(
+        path, "submodule", "foreach", "--quiet", "--recursive",
+        'printf "%s\\0" "$toplevel/$sm_path"',
+    )
+    return None if code else [Path(value) for value in output.split("\0") if value]
+
+
 def worktree_activity(path, nested):
     """Newest mtime of a worktree's top-level entries and the git state of it and nested worktrees.
 
@@ -297,8 +306,15 @@ def worktree_activity(path, nested):
     except OSError:
         pass
     for worktree in nested:
-        for marker in git_markers(worktree["path"]):
-            newest = max(newest, mtime(marker))
+        where = worktree["path"]
+        for checkout_path in [where, *(initialized_submodules(where) or [])]:
+            for marker in git_markers(checkout_path):
+                newest = max(newest, mtime(marker))
+            if checkout_path != where:
+                try:
+                    newest = max(newest, *(mtime(Path(e.path)) for e in os.scandir(checkout_path)))
+                except OSError:
+                    pass
     return newest
 
 
@@ -365,14 +381,59 @@ def worktree_check(path, idle_hours, cwds, excludes, now):
     return None, round(idle, 1), worktrees
 
 
+def preserve_submodules(worktrees, path, repo):
+    """Save initialized submodule refs before Git removes their private repositories."""
+    modules = []
+    for worktree in worktrees[1:]:
+        where = worktree["path"]
+        if not where.is_dir() or not is_within(where.resolve(), path):
+            continue
+        found = initialized_submodules(where)
+        if found is None:
+            return [], "cannot list submodules"
+        modules.extend(found)
+    for module in modules:
+        code, status = git_output(module, "status", "--porcelain", "--untracked-files=all")
+        if code or status.strip():
+            return [], f"submodule has changes or cannot be inspected: {module}"
+    if not modules:
+        return [], None
+    code, common = git_output(repo, "rev-parse", "--git-common-dir")
+    if code:
+        return [], "cannot locate repository for submodule backups"
+    common = (Path(repo) / common.strip()).resolve()
+    if is_within(common, path):
+        return [], "submodule backup repository is inside removed worktree"
+    destination = common / "maintain-device" / "submodules" / uuid.uuid4().hex
+    backups = []
+    try:
+        destination.mkdir(parents=True)
+        for index, module in enumerate(modules):
+            bundle = destination / f"{index}.bundle"
+            result = subprocess.run(
+                ["git", "-C", str(module), "bundle", "create", str(bundle), "--all", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+            if result.returncode:
+                return backups, f"submodule backup failed: {module}: {result.stderr.strip()[-500:]}"
+            code, _ = git_output(module, "bundle", "verify", str(bundle))
+            if code:
+                return backups, f"submodule backup verification failed: {module}"
+            backups.append({"workspace": str(module), "bundle": str(bundle)})
+        (destination / "manifest.json").write_text(json.dumps(backups, indent=2) + "\n")
+    except OSError as error:
+        return backups, f"submodule backup failed: {error}"
+    return backups, None
+
+
 def remove_worktree(path, repo):
-    """Stash changes in nested worktrees first, then remove without force."""
+    """Stash changes in nested worktrees first, then preserve submodules and remove the worktree."""
     worktrees = list_worktrees(path)
     if not worktrees:
-        return False, "git worktree list failed", []
+        return False, "git worktree list failed", [], []
     blocker = worktree_blocker(path, worktrees)
     if blocker:
-        return False, blocker, []
+        return False, blocker, [], []
     nested = [w["path"] for w in worktrees[1:] if is_within(w["path"].resolve(), path)]
     stashes = []
     for where in sorted(nested, key=lambda p: -len(p.parts)):
@@ -380,7 +441,7 @@ def remove_worktree(path, repo):
             continue
         code, status = git_output(where, "status", "--porcelain")
         if code:
-            return False, f"git status failed in {where}", stashes
+            return False, f"git status failed in {where}", stashes, []
         if not status.strip():
             continue
         label = f"maintain-device: {where}"
@@ -389,20 +450,36 @@ def remove_worktree(path, repo):
             capture_output=True, text=True, check=False,
         )
         if result.returncode:
-            return False, f"stash failed in {where}: {result.stderr.strip()[-500:]}", stashes
+            return False, f"stash failed in {where}: {result.stderr.strip()[-500:]}", stashes, []
         stashes.append(label)
         code, status = git_output(where, "status", "--porcelain")
         if code or status.strip():
-            return False, f"worktree still has changes after stash: {where}", stashes
+            return False, f"worktree still has changes after stash: {where}", stashes, []
 
+    backups, error = preserve_submodules(worktrees, path, repo)
+    if error:
+        return False, error, stashes, backups
+    # Backups can take time. Do not force removal if work has started meanwhile.
+    current_worktrees = list_worktrees(path)
+    if not current_worktrees:
+        return False, "git worktree list failed before removal", stashes, backups
+    blocker = worktree_blocker(path, current_worktrees)
+    if blocker or any(is_within(cwd, path) for cwd in process_cwds()):
+        return False, blocker or "process cwd in worktree", stashes, backups
+    for where in [*nested, *(Path(item["workspace"]) for item in backups)]:
+        code, status = git_output(where, "status", "--porcelain", "--untracked-files=all")
+        if code or status.strip():
+            return False, f"changes appeared before removal: {where}", stashes, backups
+    # Git refuses populated submodules even when they are clean. Their refs are now saved.
+    force = ["--force"] if backups else []
     result = subprocess.run(
-        ["git", "-C", repo, "worktree", "remove", "--", str(path)],
+        ["git", "-C", repo, "worktree", "remove", *force, "--", str(path)],
         capture_output=True, text=True, check=False,
     )
     if result.returncode == 0:
         # Worktrees nested in the removed one are now dangling registrations.
         subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True, check=False)
-    return result.returncode == 0 and not path.exists(), result.stderr.strip()[-500:], stashes
+    return result.returncode == 0 and not path.exists(), result.stderr.strip()[-500:], stashes, backups
 
 
 def du_bytes(path):
@@ -524,9 +601,10 @@ class Cleaner:
             if reason:
                 self.skipped.append({**item, "tier": tier, "reason": f"became unsafe: {reason}"})
                 continue
-            ok, error, stashes = remove_worktree(path, item["repo"])
+            ok, error, stashes, backups = remove_worktree(path, item["repo"])
             self.record(tier, item["path"], before, "removed" if ok else "failed",
-                        {"kind": item["kind"], "idleHours": item["idleHours"], "stashes": stashes})
+                        {"kind": item["kind"], "idleHours": item["idleHours"], "stashes": stashes,
+                         "submoduleBackups": backups})
             if not ok:
                 self.errors.append({"target": item["path"], "error": error or "git worktree remove failed"})
 

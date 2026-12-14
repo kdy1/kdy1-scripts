@@ -16,7 +16,8 @@
 //
 // - conflict: GitHub reports a merge conflict (mergeStateStatus DIRTY).
 // - reviewThreads: it has unresolved, not outdated review threads with a
-//   comment from chatgpt-codex-connector[bot], cubic-dev-ai[bot], or @me.
+//   comment from chatgpt-codex-connector[bot], cubic-dev-ai[bot], @me, or a
+//   repository maintainer (a user with write access, as $repair-pr finds).
 // - failingChecks: a check of the head commit failed.
 //
 // A pull request with no such reason, but with a merge state or checks that
@@ -59,6 +60,10 @@ export function evaluateRepairNeed(status) {
       ),
     ]
     reasons.push(`${threads.length} unresolved review thread${threads.length === 1 ? '' : 's'}${authors.length > 0 ? ` (${authors.join(', ')})` : ''}`)
+  }
+
+  for (const { login, error } of status.maintainers?.unverified ?? []) {
+    unknown.push(`could not check whether ${login} is a maintainer: ${error}`)
   }
 
   const failing = status.checks?.failing ?? []

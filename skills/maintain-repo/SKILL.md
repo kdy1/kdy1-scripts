@@ -200,8 +200,9 @@ A pull request is a target when at least one of these is true:
 - **conflict**: GitHub reports a merge conflict (`mergeStateStatus` is
   `DIRTY`).
 - **review threads**: it has an unresolved, not outdated review thread with
-  a comment from `chatgpt-codex-connector[bot]`, `cubic-dev-ai[bot]`, or
-  `@me`.
+  a comment from `chatgpt-codex-connector[bot]`, `cubic-dev-ai[bot]`,
+  `@me`, or a repository maintainer (a user account with write, maintain, or
+  admin permission, from GitHub's permission API).
 - **failing checks**: a check run or commit status of the head commit
   failed.
 

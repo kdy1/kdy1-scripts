@@ -89,6 +89,12 @@ else if (a[0] === 'api') {
  else if(endpoint.includes('actions/runs/')) emit({head_sha:d.runHead||d.remote,repository:{full_name:d.runRepo||'owner/repo'},run_attempt:1});
  else if(endpoint.includes('actions/jobs/')) emit({head_sha:d.remote,run_id:42,run_attempt:1});
  else if(endpoint==='repos/owner/repo') emit({default_branch:'main'});
+ else if(/collaborators\\/[^/]+\\/permission$/.test(endpoint)) {
+   const login=decodeURIComponent(endpoint.split('/')[4]), p=(d.permissions||{})[login];
+   if(p===undefined) fail('gh: Not Found (HTTP 404)');
+   if(typeof p==='string') fail(p);
+   emit({permission:p.permission,role_name:p.role_name??p.permission,user:{login,permissions:{push:['admin','write'].includes(p.permission)}}});
+ }
  else fail('unexpected API: '+endpoint);
 } else fail('unexpected gh: '+a.join(' '));
 `, { mode: 0o755 });
@@ -570,4 +576,26 @@ test('uncertain body update reconciles remote effects without retrying', t => {
   f.update({ body: 'Updated body' });
   assert.equal(f.ok(...args).state, 'verified');
   assert.equal(f.read().calls.filter(a => a.includes('PATCH')).length, 1);
+});
+
+test('maintainer findings resolve when fixed; incorrect maintainer findings stay open as blocked', t => {
+  const f=fixture(t);const maintainerThread=(id,login='Bob')=>{const x=f.thread(id);x.comments.nodes=[{id:'comment-'+id,author:{__typename:'User',login},body:'finding'}];return x;};
+  const mixed=f.thread('PRRT_mixed');mixed.comments.nodes.push({id:'maint-reply',author:{__typename:'User',login:'Bob'},body:'I agree'});
+  f.update({threads:[maintainerThread('PRRT_fixed'),maintainerThread('PRRT_wrong'),mixed],permissions:{Bob:{permission:'write'}}});f.init();
+  f.repair([{id:'PRRT_fixed',disposition:'fixed',evidence:'fixed'}]);
+  assert.equal(f.record({problem:{id:'wrong',kind:'review',evidence:'invariant',threads:[{id:'PRRT_wrong',disposition:'incorrect',evidence:'invariant'},{id:'PRRT_mixed',disposition:'incorrect',evidence:'invariant'}]}}).status,0);
+  assert.equal(f.record({validation:f.validation(f.git('rev-parse','HEAD'))}).status,0);f.ok('publish','--session',f.session);
+  const r=f.run('finish-threads','--session',f.session);assert.equal(r.status,1);assert.match(r.stderr,/PRRT_wrong has a maintainer comment; record an incorrect finding there as blocked/);
+  assert(!f.read().calls.some(a=>a.some(x=>x.includes('mutation'))));
+  for (const threadId of ['PRRT_wrong','PRRT_mixed']) assert.equal(f.record({reassessment:{threadId,evidence:'a maintainer decides',disposition:'blocked'}}).status,0);
+  const done=f.ok('finish-threads','--session',f.session);assert.equal(done.outcomes.PRRT_fixed.resolve.state,'verified');assert.deepEqual(done.blocked,['PRRT_wrong','PRRT_mixed']);
+  assert.deepEqual(f.read().threads.map(x=>x.isResolved),[true,false,false]);
+});
+test('finish-threads rereads maintainer permission and blocks writes when it is lost or unknown', t => {
+  const f=fixture(t);const x=f.thread('PRRT_maint');x.comments.nodes=[{id:'c',author:{__typename:'User',login:'Bob'},body:'finding'}];
+  f.update({threads:[x],permissions:{Bob:{permission:'write'}}});f.init();f.repair([{id:'PRRT_maint',disposition:'fixed',evidence:'fixed'}]);f.ok('publish','--session',f.session);
+  f.update({permissions:{Bob:{permission:'read'}}});assert.match(f.run('finish-threads','--session',f.session).stderr,/PRRT_maint has no eligible author$/m);
+  f.update({permissions:{Bob:'gh: Must have push access to view collaborator permission. (HTTP 403)'}});
+  assert.match(f.run('finish-threads','--session',f.session).stderr,/maintainer status unknown for Bob \(gh: Must have push access/);
+  f.update({permissions:{Bob:{permission:'admin'}}});assert.equal(f.ok('finish-threads','--session',f.session).outcomes.PRRT_maint.resolve.state,'verified');
 });

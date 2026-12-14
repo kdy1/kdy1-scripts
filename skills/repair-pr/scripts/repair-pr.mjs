@@ -8,6 +8,10 @@ import { readChecks as collectChecks, isFailingCheck } from "./lib/common.mjs";
 
 const REVIEW_AUTHOR = "chatgpt-codex-connector[bot]";
 const REVIEW_BOTS = [REVIEW_AUTHOR, "cubic-dev-ai[bot]"];
+// Repository permissions that make a user account a maintainer whose review
+// threads are repair input. GitHub reports `maintain` as `write` in the legacy
+// `permission` field.
+const MAINTAINER_PERMISSIONS = ["admin", "maintain", "write"];
 
 // import.meta.url is the real path; argv[1] may run through a symlinked skill directory.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -41,9 +45,14 @@ function statusCommand(rawArgs) {
   const pr = readPullRequest(options.pr);
   const repo = parsePullRequestUrl(pr.url) ?? readCurrentRepo();
   const { threads: reviewThreads, viewerLogin } = readReviewThreads(repo, pr.number);
-  const reviewAuthors = [...REVIEW_BOTS, viewerLogin];
+  const maintainers = readMaintainers(
+    repo,
+    reviewThreads.filter((thread) => !thread.isResolved && !thread.isOutdated),
+    viewerLogin,
+  );
+  const reviewAuthors = [...REVIEW_BOTS, viewerLogin, ...maintainers.logins];
   const unresolvedThreads = reviewThreads.filter((thread) =>
-    isRelevantReviewThread(thread, viewerLogin),
+    isRelevantReviewThread(thread, viewerLogin, maintainers),
   );
   const checks = readChecks(pr.url);
   const failingChecks = checks.items.filter(isFailingCheck);
@@ -61,8 +70,12 @@ function statusCommand(rawArgs) {
     },
     reviewAuthor: REVIEW_AUTHOR,
     reviewAuthors,
+    maintainers: {
+      logins: maintainers.logins,
+      unverified: maintainers.unverified,
+    },
     unresolvedReviewThreads: unresolvedThreads.map((thread) =>
-      formatThread(thread, viewerLogin),
+      formatThread(thread, viewerLogin, maintainers),
     ),
     checks: {
       error: checks.error,
@@ -370,6 +383,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
             nodes {
               id
               author {
+                __typename
                 login
               }
               body
@@ -475,6 +489,7 @@ query($threadId: ID!, $cursor: String) {
         nodes {
           id
           author {
+            __typename
             login
           }
           body
@@ -511,21 +526,98 @@ query($threadId: ID!, $cursor: String) {
 
 function readChecks(prArg) { return collectChecks(prArg, { codspeed: true }); }
 
-export function isRelevantReviewThread(thread, viewerLogin) {
+// Finds which human comment authors of the given threads are maintainers of
+// the repository: user accounts with write, maintain, or admin permission.
+// Only GitHub's permission API decides this. Text in a comment, such as a
+// claim to be a maintainer, never does. When GitHub does not answer (for
+// example, 403 because the authenticated user cannot read collaborator
+// permissions), the author stays ineligible and is listed in `unverified`.
+export function readMaintainers(repo, threads, viewerLogin) {
+  const candidates = new Map();
+  for (const thread of threads) {
+    for (const comment of thread.comments?.nodes ?? []) {
+      const author = comment.author;
+      if (!isMaintainerCandidate(author, viewerLogin)) continue;
+      const key = author.login.toLowerCase();
+      if (!candidates.has(key)) candidates.set(key, author.login);
+    }
+  }
+
+  const logins = [];
+  const unverified = [];
+  for (const login of candidates.values()) {
+    const endpoint = `repos/${repo.owner}/${repo.name}/collaborators/${encodeURIComponent(login)}/permission`;
+    const result = run("gh", ["api", "--hostname", repo.host ?? "github.com", endpoint], {
+      allowFailure: true,
+    });
+    if (!result.ok) {
+      const detail = (result.stderr.trim() || result.stdout.trim()).split("\n")[0];
+      // 404: the user is not a collaborator of the repository.
+      if (/HTTP 404/.test(detail)) continue;
+      unverified.push({ login, error: detail || `gh api exited with ${result.status}` });
+      continue;
+    }
+
+    let permission;
+    try {
+      permission = JSON.parse(result.stdout);
+    } catch (error) {
+      unverified.push({ login, error: `Could not parse the permission response: ${error.message}` });
+      continue;
+    }
+    if (String(permission?.user?.login ?? "").toLowerCase() !== login.toLowerCase()) {
+      unverified.push({ login, error: "The permission response is for another user." });
+      continue;
+    }
+    if (hasMaintainerPermission(permission)) logins.push(login);
+  }
+
+  return { logins, unverified, set: new Set(logins.map((login) => login.toLowerCase())) };
+}
+
+export function hasMaintainerPermission(permission) {
+  const push = permission?.user?.permissions?.push;
+  if (typeof push === "boolean") return push;
+  return [permission?.role_name, permission?.permission].some((role) =>
+    MAINTAINER_PERMISSIONS.includes(role),
+  );
+}
+
+function isMaintainerCandidate(author, viewerLogin) {
+  const login = author?.login;
+  return (
+    author?.__typename === "User" &&
+    typeof login === "string" &&
+    login.trim() !== "" &&
+    !login.endsWith("[bot]") &&
+    !isReviewBot(login) &&
+    login.toLowerCase() !== viewerLogin.toLowerCase()
+  );
+}
+
+export function isRelevantReviewThread(thread, viewerLogin, maintainers) {
   if (thread.isResolved || thread.isOutdated) {
     return false;
   }
 
   return (thread.comments?.nodes ?? []).some((comment) =>
-    isReviewAuthor(comment.author?.login, viewerLogin),
+    reviewAuthorRole(comment.author, viewerLogin, maintainers) !== null,
   );
 }
 
-export function isReviewAuthor(login, viewerLogin) {
-  return (
-    isReviewBot(login) ||
-    (typeof login === "string" && login.toLowerCase() === viewerLogin.toLowerCase())
-  );
+// The role of an eligible review author: `bot` (a review bot), `viewer` (the
+// authenticated user, @me), or `maintainer` (a user with write access that
+// readMaintainers verified). null means that the author is not eligible, and
+// the comment is only context for the eligible comments of its thread.
+export function reviewAuthorRole(author, viewerLogin, maintainers) {
+  const login = author?.login;
+  if (isReviewBot(login)) return "bot";
+  if (typeof login !== "string") return null;
+  if (login.toLowerCase() === viewerLogin.toLowerCase()) return "viewer";
+  if (isMaintainerCandidate(author, viewerLogin) && maintainers?.set?.has(login.toLowerCase())) {
+    return "maintainer";
+  }
+  return null;
 }
 
 export function isReviewBot(login) {
@@ -545,10 +637,10 @@ function stripBotSuffix(login) {
 }
 
 
-function formatThread(thread, viewerLogin) {
+function formatThread(thread, viewerLogin, maintainers) {
   const comments = thread.comments?.nodes ?? [];
   const selectedComment = comments.find((comment) =>
-    isReviewAuthor(comment.author?.login, viewerLogin),
+    reviewAuthorRole(comment.author, viewerLogin, maintainers) !== null,
   );
 
   return {
@@ -560,6 +652,7 @@ function formatThread(thread, viewerLogin) {
     comments: comments.map((comment) => ({
       id: comment.id,
       author: comment.author?.login ?? null,
+      authorRole: reviewAuthorRole(comment.author, viewerLogin, maintainers),
       body: comment.body,
       createdAt: comment.createdAt,
       url: comment.url,
@@ -596,6 +689,9 @@ function printStatusReport(report) {
   process.stdout.write(
     `Unresolved ${report.reviewAuthors.join(" and ")} review threads: ${report.unresolvedReviewThreads.length}\n`,
   );
+  for (const { login, error } of report.maintainers.unverified) {
+    process.stdout.write(`  Could not check whether ${login} is a maintainer: ${error}\n`);
+  }
   for (const thread of report.unresolvedReviewThreads) {
     const location = thread.line ? `${thread.path}:${thread.line}` : thread.path;
     const firstComment = thread.comments[0]?.body
@@ -653,7 +749,7 @@ Commands:
   publish         Publish verified ordinary-PR repairs once.
   update-body     Update a PR body when needed after publication verification.
   finish-threads  Reconcile replies and resolutions after publication.
-  status          Show PR merge state, unresolved Codex bot and @me review threads, failing checks, and the CodSpeed result.
+  status          Show PR merge state, unresolved review threads of the review bots, @me, and maintainers, failing checks, and the CodSpeed result.
   reply-thread    Reply to a GitHub review thread by node id.
   resolve-thread  Resolve a GitHub review thread by node id.
 
@@ -682,9 +778,12 @@ Options:
   --json                         Print machine-readable JSON.
   -h, --help                     Show this help.
 
-Includes unresolved, non-outdated inline threads from the Codex bot and the
-authenticated GitHub user (@me), and the CodSpeed result of the head commit
-(regressed, passed, pending, absent, or unknown).
+Includes unresolved, non-outdated inline threads with a comment from
+chatgpt-codex-connector[bot], cubic-dev-ai[bot], the authenticated GitHub user
+(@me), or a repository maintainer (a user account with write, maintain, or
+admin permission, from GitHub's permission API), and the CodSpeed result of
+the head commit (regressed, passed, pending, absent, or unknown). Each comment
+has an authorRole: bot, viewer, maintainer, or null for an ineligible author.
 `);
 }
 

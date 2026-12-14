@@ -39,6 +39,17 @@ test('unresolved review threads are a target and name only eligible authors', ()
   assert.deepEqual(result.reasons, ['2 unresolved review threads (chatgpt-codex-connector, me)'])
 })
 
+test('maintainer threads are a target and an unverified maintainer is unknown', () => {
+  const result = evaluateRepairNeed({
+    ...status({ threads: [thread('bob', 'someone')] }),
+    reviewAuthors: ['chatgpt-codex-connector[bot]', 'cubic-dev-ai[bot]', 'me', 'bob'],
+    maintainers: { logins: ['bob'], unverified: [{ login: 'dave', error: 'HTTP 403' }] },
+  })
+  assert.equal(result.target, true)
+  assert.deepEqual(result.reasons, ['1 unresolved review thread (bob)'])
+  assert.deepEqual(result.unknown, ['could not check whether dave is a maintainer: HTTP 403'])
+})
+
 test('failing checks are a target', () => {
   const result = evaluateRepairNeed(status({ failing: [{ name: 'test' }] }))
   assert.equal(result.target, true)

@@ -207,6 +207,81 @@ class WorktreeFixture(Fixture):
 
 
 class WorktreeTest(WorktreeFixture):
+    def submodule_worktree(self):
+        source = self.root / "submodule-source"
+        source.mkdir()
+        git(source, "init", "-q", "-b", "main")
+        (source / "file.txt").write_text("original")
+        git(source, "add", ".")
+        git(source, "commit", "-qm", "submodule")
+        git(self.main, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "module")
+        git(self.main, "commit", "-qam", "add submodule")
+        path = self.worktree("with-submodule")
+        git(path, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+        return path
+
+    def test_submodule_removal_preserves_local_commit_and_stash(self):
+        path = self.submodule_worktree()
+        module = path / "module"
+        git(module, "switch", "-c", "local-work")
+        (module / "file.txt").write_text("local commit")
+        git(module, "commit", "-qam", "local only")
+        (module / "file.txt").write_text("saved work")
+        git(module, "stash", "push", "-m", "submodule stash")
+        git(path, "add", "module")
+        git(path, "commit", "-qm", "record local submodule commit")
+        ok, error, stashes, backups = cleanup.remove_worktree(path, str(self.main))
+        self.assertTrue(ok, error)
+        self.assertFalse(path.exists())
+        self.assertEqual(stashes, [])
+        self.assertEqual(len(backups), 1)
+        bundle = Path(backups[0]["bundle"])
+        self.assertEqual(json.loads((bundle.parent / "manifest.json").read_text()), backups)
+        restored = self.root / "restored"
+        git(self.root, "clone", str(bundle), str(restored))
+        git(restored, "checkout", "local-work")
+        self.assertEqual((restored / "file.txt").read_text(), "local commit")
+        git(restored, "fetch", str(bundle), "refs/stash:refs/stash")
+        git(restored, "stash", "apply", "refs/stash")
+        self.assertEqual((restored / "file.txt").read_text(), "saved work")
+
+    def test_recursive_submodules_are_preserved(self):
+        path = self.submodule_worktree()
+        module = path / "module"
+        source = self.root / "submodule-source"
+        git(module, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "child")
+        git(module, "commit", "-qam", "nested submodule")
+        git(path, "add", "module")
+        git(path, "commit", "-qm", "record nested submodule")
+        ok, error, _, backups = cleanup.remove_worktree(path, str(self.main))
+        self.assertTrue(ok, error)
+        self.assertEqual(len(backups), 2)
+        self.assertTrue(all(Path(item["bundle"]).is_file() for item in backups))
+
+    def test_dirty_submodule_prevents_removal(self):
+        path = self.submodule_worktree()
+        (path / "module" / "untracked.txt").write_text("keep")
+        ok, error, _, backups = cleanup.remove_worktree(path, str(self.main))
+        self.assertFalse(ok)
+        self.assertIn("changes", error)
+        self.assertEqual(backups, [])
+        self.assertEqual((path / "module" / "untracked.txt").read_text(), "keep")
+
+    def test_failed_submodule_backup_prevents_removal(self):
+        path = self.submodule_worktree()
+        real_run = subprocess.run
+
+        def run(command, **kwargs):
+            if "bundle" in command and "create" in command:
+                return subprocess.CompletedProcess(command, 1, "", "backup failed")
+            return real_run(command, **kwargs)
+
+        with patch.object(cleanup.subprocess, "run", side_effect=run):
+            ok, error, _, _ = cleanup.remove_worktree(path, str(self.main))
+        self.assertFalse(ok)
+        self.assertIn("backup failed", error)
+        self.assertTrue(path.exists())
+
     def test_old_clean_worktree_is_a_candidate_and_recent_one_is_not(self):
         old = self.worktree("old", age=10 * DAY)
         self.worktree("recent", age=2 * DAY)

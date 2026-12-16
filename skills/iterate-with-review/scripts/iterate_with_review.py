@@ -2,8 +2,9 @@
 """Track Iterate with Review rounds: workspace setup, Review Once results, dispositions,
 and the stop rule.
 
-Iterate with Review stops only after a clean round: every reviewer completed, and every
-finding was rejected with evidence, at the commit that the round reviewed.
+Iterate with Review stops after a clean round: every reviewer completed, and no P0, P1, or
+P2 finding was applied. Every P0-P2 finding was rejected with evidence. Valid P3 findings of
+that round are still applied and committed, but they do not start another round.
 """
 
 import argparse
@@ -24,6 +25,7 @@ SLUGS = tuple(slug for slug, _, _ in REVIEWERS)
 VERDICTS = ("approve", "approve-with-changes", "request-changes", "cannot-judge")
 DISPOSITIONS = ("applied", "rejected")
 PRIORITIES = ("P0", "P1", "P2", "P3")
+BLOCKING = ("P0", "P1", "P2")
 
 
 def now():
@@ -227,7 +229,7 @@ def round_record(path, result):
         raise ValueError("Invalid round result:\n" + "\n".join(problems))
     complete = all(r.get("complete") for r in result["reviewers"])
     applied = [f for f in result.get("findings", []) if f["disposition"] == "applied"]
-    clean = complete and not applied and git(repo, "rev-parse", "HEAD") == entry["head"]
+    clean = complete and not any(f["priority"] in BLOCKING for f in applied)
     entry.update(reviewers=result["reviewers"], findings=result.get("findings", []),
                  recordedAt=now(), endHead=git(repo, "rev-parse", "HEAD"),
                  status="clean" if clean else ("incomplete" if not complete else "fixed"))

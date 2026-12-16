@@ -93,6 +93,14 @@ class GateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not the clean round's commit"):
             gate(self.ledger)
 
+    def test_gate_accepts_p3_fixes_of_the_clean_round(self):
+        round_start(self.ledger)
+        fix = self.commit("three\n")
+        round_record(self.ledger, {"reviewers": reviewers(), "findings": [
+            {"id": "R1-F1", "priority": "P3", "title": "t", "reporters": ["opus"],
+             "disposition": "applied", "commits": [fix]}]})
+        self.assertEqual(gate(self.ledger)["head"], fix)
+
     def test_attribution_lists_fixer_and_reviewers(self):
         self.clean_round()
         footer = attribution("Claude Code", "claude-opus-5-5", "high", load(self.ledger))

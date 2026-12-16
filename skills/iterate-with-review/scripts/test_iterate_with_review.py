@@ -76,6 +76,18 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already finished"):
             round_start(self.ledger)
 
+    def test_round_with_only_p3_fixes_finishes(self):
+        round_start(self.ledger)
+        fix = self.commit_fix("three\n")
+        result = round_record(self.ledger, {"reviewers": reviewers(), "findings": [
+            {"id": "F1", "priority": "P3", "title": "Stale comment", "reporters": ["sonnet"],
+             "disposition": "applied", "commits": [fix]},
+            {"id": "F2", "priority": "P1", "title": "False alarm", "reporters": ["astra"],
+             "disposition": "rejected", "evidence": "a.txt:1 already handles it"},
+        ]})
+        self.assertEqual((result["status"], result["finished"]), ("clean", True))
+        self.assertEqual(load(self.ledger)["rounds"][-1]["endHead"], fix)
+
     def test_incomplete_reviewers_never_finish(self):
         round_start(self.ledger)
         result = round_record(self.ledger, {"reviewers": reviewers(complete=False), "findings": []})

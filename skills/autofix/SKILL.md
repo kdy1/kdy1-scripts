@@ -76,7 +76,7 @@ Keep the ledger path. Every Iterate with Review rule applies: no round limit, ju
 python3 <skill>/scripts/autofix.py gate <ledger>
 ```
 
-The gate passes only when the ledger finished with a clean round, the workspace is clean and on the ledger branch, and `HEAD` is the commit that the clean round reviewed. Its JSON gives the `head`, `branch`, `base`, `rounds`, and reviewer models. If it fails, do not publish. A commit after the clean round, for example a fix for a failing check, needs another Iterate with Review round on the new `HEAD`.
+The gate passes only when the ledger finished with a clean round, the workspace is clean and on the ledger branch, and `HEAD` is the commit at the end of the clean round: the commit that it reviewed, plus its P3 fixes. Its JSON gives the `head`, `branch`, `base`, `rounds`, and reviewer models. If it fails, do not publish. A commit after the clean round, for example a fix for a failing check, needs another Iterate with Review round on the new `HEAD`.
 
 ## 6. Write the AI attribution footer
 

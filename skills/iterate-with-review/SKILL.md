@@ -1,6 +1,6 @@
 ---
 name: iterate-with-review
-description: "Repeat Review Once on a PR or local change, judge every finding, apply and commit the valid fixes, and review again, until one Review Once round finds no problem. Use only when the user explicitly invokes $iterate-with-review or asks to run Iterate with Review. Requires the review-once skill."
+description: "Repeat Review Once on a PR or local change, judge every finding, apply and commit the valid fixes, and review again, until one Review Once round finds no valid P0, P1, or P2 problem. Use only when the user explicitly invokes $iterate-with-review or asks to run Iterate with Review. Requires the review-once skill."
 ---
 
 # Iterate with Review
@@ -11,7 +11,7 @@ Improve a change through repeated independent reviews:
 2. Judge every finding. Apply and commit the valid ones.
 3. Run Review Once again.
 
-Stop only after a **clean round**. A clean round is a Review Once round in which all four reviewers completed, no finding was applied, and every finding was rejected with code evidence. There is no round limit.
+Stop after a **clean round**. A clean round is a Review Once round in which all four reviewers completed and no P0, P1, or P2 finding was applied: every P0–P2 finding was rejected with code evidence. Apply and commit the valid P3 findings of a clean round, then stop without another round. There is no round limit.
 
 **Keep the code realistic.** The target is the code that a careful maintainer of the repository would write: correct for the inputs and states that can really occur, and not more defensive than the surrounding code. Reviewers look for edge cases broadly. If you apply every edge-case finding, the code collects guards, fallbacks, and error handling for states that cannot occur. Judge each finding against the real callers, data, configuration, and environment of the code.
 
@@ -23,6 +23,7 @@ Helper: `scripts/iterate_with_review.py` (Python 3.9+, Git 2.31+, and `gh` for P
 - Do not edit the workspace while Review Once reviewers are running.
 - Stop early only when the user cancels, or for a blocker that you cannot resolve: a reviewer model is unavailable, authentication fails, or reviewers fail again after retries. Report a blocker as "paused, not finished", with the ledger path. Never describe a paused run as clean.
 - Never reject a valid finding to end the loop. "Minor", "nit", or "not worth it" is not a reason to reject. Small valid findings are applied. A finding is valid only if its trigger can really occur (see step 3 of section 3).
+- Never lower a finding's priority to end the loop. Set the priority from the Review Once priority definitions and the verified impact, not from the reporter's label or the wish to stop.
 
 ## 1. Choose the target and workspace
 
@@ -60,7 +61,7 @@ Repeat until a round is clean:
    ```
 
    Then validate targets, launch the four reviewers, verify the checkouts, and check every finding against the code, as Review Once describes. Reviewers get only the Review Once brief. Do not tell them the round number, earlier findings, or your decisions. Run Review Once `cleanup` after the round's findings are judged.
-3. **Judge each finding.** Give each one a disposition:
+3. **Judge each finding.** Set its priority (P0–P3) from the Review Once priority definitions in `../review-once/references/reviewer-prompt.md` and the impact that you verified. When reporters disagree, use the priority that the verified impact supports. Then give each finding a disposition:
    - First, find the trigger. A finding has a realistic trigger when an input, state, or sequence that the real callers, data, configuration, or environment can produce causes the problem. Read the callers and the existing validation before you decide. A rare trigger is still realistic.
    - `applied`: the finding is a real defect with a realistic trigger, a missing case, test, or update, or a clearly better approach within the change's scope. Severity does not matter.
    - `rejected`: the code shows that the claim is false; the trigger cannot occur; or the finding contradicts the stated intent, a repository rule, or an earlier user decision. Write the evidence, for example `src/x.rs:42 already checks for null`. A finding that was rejected before can come back; check it again against the current code, and reject it again only if the evidence still holds.
@@ -86,9 +87,9 @@ Repeat until a round is clean:
    ```
 
    List all four reviewers. Use `complete: false` for a reviewer that stayed missing or incomplete after the Review Once retry. The helper checks the result. Applied findings need new commits on the branch, and rejected findings need evidence. It prints the round status:
-   - `fixed`: fixes were applied. Start the next round.
+   - `fixed`: at least one P0–P2 fix was applied. Start the next round.
    - `incomplete`: a reviewer did not complete. Start the next round. If the same model fails again, the run is blocked.
-   - `clean`: the run is finished.
+   - `clean`: no P0–P2 finding was applied. The run is finished. P3 fixes of this round stay committed and are not reviewed again.
 6. **Report progress** in one or two lines: round number, verdicts, applied and rejected counts.
 
 ## 4. Finish
@@ -100,6 +101,7 @@ When a round is clean:
    - The target, workspace, branch, and base.
    - The summary table, and the number of rounds.
    - The applied fixes, grouped by round, with commit SHAs.
+   - The P3 fixes applied in the final clean round, which no later round reviewed.
    - The findings rejected in the final clean round, with evidence, so that the user can check them.
    - The checks you ran, and anything that you could not run.
    - Push status. For a PR, either confirm the push or say that the commits are local, and ask whether to push.

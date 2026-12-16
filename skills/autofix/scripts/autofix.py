@@ -143,8 +143,10 @@ def gate(ledger_path):
     if status:
         problems.append(f"workspace has uncommitted changes:\n{status}")
     head = git(repo, "rev-parse", "HEAD")
-    if last and head != last.get("head"):
-        problems.append(f"HEAD {head[:12]} is not the clean round's commit {str(last.get('head'))[:12]}; "
+    # The clean round can end with committed P3 fixes, so compare with the round's end commit.
+    end = last and (last.get("endHead") or last.get("head"))
+    if last and head != end:
+        problems.append(f"HEAD {head[:12]} is not the clean round's commit {str(end)[:12]}; "
                         "run another Iterate with Review round")
     if problems:
         raise ValueError("PR gate is closed:\n" + "\n".join(f"- {p}" for p in problems))

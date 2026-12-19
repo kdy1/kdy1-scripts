@@ -34,6 +34,7 @@ A collection of standalone [T3 Chat skills](./skills) for GitHub, product planni
 | `auto-review-pr-query` | The entry point for review automation: on explicit invocation or from a human-configured scheduled task with a GitHub search query, select the matching PRs that need a review now (newest update first, at most `--max`, default 3) and launch one T3 Code thread per PR. Each thread runs `auto-review-pr-strict` on its PR and settles itself when the review is complete; the query thread reports the launched threads and settles. It sets up no automation itself. |
 | `auto-settle-t3-thread` | Settle the current T3 Code thread when nothing remains for the human to check. It starts on an explicit human invocation, alone or with a task, or at the end of a calling skill's standalone run. |
 | `automation-mode` | On explicit `$automation-mode` invocation, snooze the current T3 Code thread as long as possible (until 9999-12-31) before any work, do the task, and archive the thread at the end when nothing remains for the human to check. Otherwise unsnooze the thread so that the human sees it. |
+| `use-bot-account` | On explicit invocation, register the current agent thread with [`gh-bot-auth`](./tools/gh-bot-auth), so that `git` and `gh` use the GitHub App bot for commits, pushes, and GitHub reads and writes until `$use-bot-account off`. Its helper checks that pushed commits have the bot as author and re-authors local commits made before activation. |
 | `slop-fix-batch` | Fix a fixed batch of GitHub or Linear issues, publish dependency-based PR stacks, and directly maintain and conditionally merge verified stacks. |
 | `slop-fix-issue` | Handle one GitHub or Linear issue: close it with evidence if already resolved; otherwise implement and verify it, publish a non-draft PR or a stack for a large issue, and stop. |
 | `static-analysis` | Analyze all code in the requested scope with parallel read-only subagents on `gpt-6-luna` with `xhigh` reasoning effort on Codex (or a requested model with `high` reasoning effort) until every unit is covered, start another pass on each repeated invocation, and hand each confirmed bug to `add-issue` immediately. |
@@ -47,7 +48,7 @@ A collection of standalone [T3 Chat skills](./skills) for GitHub, product planni
 
 | Tool | Purpose |
 | --- | --- |
-| [`gh-bot-auth`](./tools/gh-bot-auth) | Make `gh` and `git` act as a GitHub App bot in registered agent threads, with installation tokens for each repository owner. `static-analysis` and `slop-fix-batch` register their threads when it is installed. |
+| [`gh-bot-auth`](./tools/gh-bot-auth) | Make `gh` and `git` act as a GitHub App bot in registered agent threads, with installation tokens for each repository owner. `static-analysis` and `slop-fix-batch` register their threads when it is installed, and `use-bot-account` registers a thread on request. |
 
 ## Install for T3 Chat
 

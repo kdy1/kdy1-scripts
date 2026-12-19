@@ -2,6 +2,8 @@
 
 `gh-bot-auth` makes `gh` and `git` act as a GitHub App bot in agent threads that you register, and leaves all other use of `gh` and `git` unchanged. Use it to run automations, such as `static-analysis` and `slop-fix-batch`, as a bot account instead of as your own account.
 
+To use the bot in any agent thread on request, invoke the [`use-bot-account`](../../skills/use-bot-account) skill. It registers the thread and checks the commits before a push.
+
 T3 Code scheduled tasks and subagents do not let you set environment variables. Thus `gh-bot-auth` selects the account per agent thread:
 
 - A shim (`shim.sh`) replaces `gh` and `git` in `PATH`. It does a check for each command: if the current thread is registered, it gives the bot credentials to the real command. If not, it runs the real command unchanged.

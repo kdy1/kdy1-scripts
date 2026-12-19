@@ -1,14 +1,15 @@
 ---
 name: merge-thread-prs
-description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs or /merge-thread-prs."
+description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one (or enable auto-merge while only its required checks run) when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs or /merge-thread-prs."
 argument-hint: "[dry run]"
 disable-model-invocation: true
 ---
 
 # Merge Thread PRs
 
-Merge the good pull requests of the current thread, invoke `$repair-pr` for
-each of the others, and wait for the bots and checks. Repeat this until every
+Merge the good pull requests of the current thread, enable auto-merge on the
+pull requests that wait only for GitHub, invoke `$repair-pr` for each of the
+others, and wait for the bots and checks. Repeat this until every
 pull request of the thread is merged, or cannot make progress. Then report
 the results.
 
@@ -21,6 +22,9 @@ authorizes these actions on the pull requests of the thread, and no others:
 - Merge each pull request that the [check](#check-the-pull-requests) marks as
   `merge`: through `$merge-pr` first, and in another way when `$merge-pr`
   does not merge it (see [Merge](#merge)).
+- Enable auto-merge on each pull request that the check marks as
+  `auto_merge`, and disable auto-merge on each pull request that the check
+  marks with `disableAutoMerge` (see [Auto-merge](#auto-merge)).
 - Invoke `$repair-pr` on each pull request that the check marks as `repair`,
   in each round of the [loop](#loop).
 
@@ -81,11 +85,15 @@ head commit has `pending: true`. Waiting can make it pass.
 The script prints one JSON object. `checkedAt` is the time of the check.
 `byVerdict` groups the URLs by verdict. `waitMode` tells how to
 [wait](#wait). Each item of `pullRequests` has `verdict`, `reasons`,
-`headSha`, and `checks` with `ok` and `detail` for each condition:
+`headSha`, `autoMergeEnabled`, and `checks` with `ok` and `detail` for each
+condition. A merged pull request has `mergeCommitSha`. An item has
+`disableAutoMerge: true` when its auto-merge must be disabled (see
+[Auto-merge](#auto-merge)):
 
 | Verdict | Meaning | Action |
 | --- | --- | --- |
 | `merge` | All conditions pass, and the pull request is ready and targets the default branch. | [Merge](#merge) |
+| `auto_merge` | codex and codspeed pass, and each other failing condition is pending and checked by GitHub before an auto-merge (ci, conflict). The pull request is ready, targets the default branch, the repository allows auto-merge, and auto-merge is not enabled. | [Auto-merge](#auto-merge) |
 | `review_codspeed` | Only the codspeed condition fails, and CodSpeed lists every regressed benchmark. | [Review the CodSpeed regressions](#review-the-codspeed-regressions) |
 | `repair` | At least one condition fails, and is not pending. `reasons` lists only those conditions. | [Repair](#repair) |
 | `wait` | Every failing condition is pending, or the CodSpeed review waits for pending conditions. | [Wait](#wait) |
@@ -109,11 +117,12 @@ after the other, until no target is active:
    the `wait` command, use its output as this check.
 2. Remove each target with the verdict `skip` (merged or closed) from the
    active targets.
-3. Do the [CodSpeed review](#review-the-codspeed-regressions), the
-   [merges](#merge), and the [repairs](#repair) for the verdicts of this
-   round, in this order.
-4. If this round merged or repaired no pull request, and an active target has
-   the verdict `wait`, [wait](#wait).
+3. Disable the auto-merge of each target with `disableAutoMerge`. Then do
+   the [CodSpeed review](#review-the-codspeed-regressions), the
+   [merges](#merge), the [auto-merges](#auto-merge), and the
+   [repairs](#repair) for the verdicts of this round, in this order.
+4. If this round merged, enabled auto-merge on, or repaired no pull request,
+   and an active target has the verdict `wait`, [wait](#wait).
 
 Stop a target (remove it from the active targets, and report it as stopped
 with the reason) when it cannot make progress:
@@ -209,6 +218,39 @@ from its error:
 
 Record each merge error for the report.
 
+## Auto-merge
+
+Use auto-merge as much as possible: GitHub merges the pull request as soon as
+its required checks pass, without a wait or a new round.
+
+Enable auto-merge on each pull request with the verdict `auto_merge`, one at
+a time, in the order of the output. For each one, invoke `$merge-pr` as a
+handoff with these constraints:
+
+- The target is that one pull request URL.
+- Pass `--match-head-commit <headSha>` with the `headSha` of the check.
+- Do not pass `--no-auto`.
+
+`auto_merge_pending` and `merged` are both success. When `$merge-pr` reports
+another outcome, record the error. The next round checks the pull request
+again, and tries again if its verdict is still `auto_merge`. Do not use
+`--admin`.
+
+GitHub does not check the codex and codspeed conditions before an
+auto-merge, and a new commit does not always disable the auto-merge. Thus the
+check gives `disableAutoMerge: true` when an enabled auto-merge could merge a
+pull request whose codex or codspeed condition does not pass, for example
+after a new commit, or whose verdict is `repair` or `review_codspeed`.
+Disable it at the start of the round, before a repair pushes a new commit:
+
+```sh
+gh pr merge <PR_URL> --disable-auto
+```
+
+A pull request with an enabled auto-merge has the verdict `wait` while its
+checks run. GitHub merges it, and the next check gives `skip`. When the
+pull request becomes ready to merge now (verdict `merge`), merge it as usual.
+
 ## Repair
 
 After the merges of the round, invoke `$repair-pr` once for each pull request
@@ -278,7 +320,8 @@ node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait [--accept-codspeed <key>]... 
 
 The command checks the targets again every 30 seconds. It returns when no
 target has the verdict `wait`, when a target gets the verdict `merge`,
-`review_codspeed`, `repair`, or `error`, or after 540 seconds. Its output is
+`auto_merge`, `review_codspeed`, `repair`, or `error`, when a target gets
+`disableAutoMerge`, or after 540 seconds. Its output is
 the output of `check`, with `waitedSeconds` and `timedOut`. Give the shell
 command a timeout that is longer than 540 seconds, for example 600 seconds.
 In an agent with a shorter command timeout, give a smaller `--timeout
@@ -299,12 +342,14 @@ Report when the loop ends. Do not report each round. Write the report in the
 language of the human's request. Give the number of rounds, and for each pull
 request, give the linked URL and title, and:
 
-- **Merged**: the merge commit, and the number of `$repair-pr` invocations
-  before the merge. For accepted CodSpeed regressions, give the regressed
+- **Merged**: the merge commit (`mergeCommitSha`), whether GitHub merged it
+  through auto-merge, and the number of `$repair-pr` invocations before the
+  merge. For accepted CodSpeed regressions, give the regressed
   benchmarks and the reason that you accepted them.
 - **Closed**: the pull request was closed, not merged.
 - **Stopped**: the stop reason from the [loop](#loop), the last verdict
-  reasons, the last merge error if any, the final head SHA, and a
+  reasons, the last merge error if any, the final head SHA, whether its
+  auto-merge is still enabled, and a
   summary of the `$repair-pr` results: the repaired problems and commits, the
   resolved threads, and what it did not repair.
 

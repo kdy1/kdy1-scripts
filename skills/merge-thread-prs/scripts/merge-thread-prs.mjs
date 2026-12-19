@@ -1,5 +1,6 @@
 // Evaluates the pull requests of a thread for $merge-thread-prs. The script
-// only reads. It does not merge, repair, or change a pull request.
+// only reads. It does not merge, repair, or change a pull request, and it does
+// not enable or disable auto-merge.
 //
 // Usage:
 //   node <SKILL_DIR>/scripts/merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...
@@ -24,6 +25,10 @@
 // Each pull request gets a `verdict`:
 //
 // - merge: all conditions pass, and the pull request can be merged now.
+// - auto_merge: codex and codspeed pass, every other failing condition is
+//   pending and GitHub checks it itself (ci, conflict), the pull request can
+//   be merged when they pass, the repository allows auto-merge, and auto-merge
+//   is not enabled yet. GitHub merges it when the required checks pass.
 // - review_codspeed: only the codspeed condition fails, and CodSpeed lists
 //   every regressed benchmark. The agent decides whether the improvements
 //   outweigh the regressions, and runs the check again with the `key` of
@@ -39,8 +44,9 @@
 //
 // `check` evaluates each pull request one time. `wait` evaluates them again
 // every --interval seconds (default 30) until no pull request has the verdict
-// `wait`, or a pull request gets the verdict merge, review_codspeed, repair,
-// or error, or --timeout seconds (default 540) pass.
+// `wait`, or a pull request gets the verdict merge, auto_merge,
+// review_codspeed, repair, or error, or `disableAutoMerge`, or --timeout
+// seconds (default 540) pass.
 //
 // The PR watch of T3 Code (`watch_pull_request`) wakes the thread when a
 // check fails, when the required checks pass, on a new comment or review, on
@@ -52,6 +58,11 @@
 // has it. `waitMode` is `watch` when every pull request with the verdict
 // `wait` has `wakesWatch: true`, `script` when another pull request has the
 // verdict `wait`, and null when no pull request has it.
+//
+// A pull request with auto-merge has `autoMergeEnabled: true`. It gets
+// `disableAutoMerge: true` when GitHub could merge it without the conditions
+// that GitHub does not check: codex or codspeed does not pass (for example
+// after a new commit), or the verdict is repair or review_codspeed.
 //
 // The script prints one JSON object to stdout. It exits with 0 when every
 // pull request was evaluated, with 1 when a query of a pull request failed,
@@ -311,6 +322,17 @@ export function evaluateConflict(mergeable, mergeStateStatus) {
   return pass(`no conflict (${mergeStateStatus})`)
 }
 
+// The conditions that GitHub checks before an auto-merge.
+const GITHUB_CONDITIONS = new Set(['ci', 'conflict'])
+
+// True when an enabled auto-merge must be disabled, because GitHub could merge
+// the pull request although a condition that GitHub does not check fails.
+export function shouldDisableAutoMerge(pr, verdict, checks) {
+  if (!pr.autoMergeRequest || pr.merged || pr.state !== 'OPEN') return false
+  if (verdict === 'repair' || verdict === 'review_codspeed') return true
+  return Object.entries(checks ?? {}).some(([name, c]) => !GITHUB_CONDITIONS.has(name) && !c.ok)
+}
+
 // pr: the GraphQL pull request. checks: the four conditions.
 export function verdictOf(pr, checks) {
   if (pr.merged) return { verdict: 'skip', reasons: ['the pull request is merged'] }
@@ -322,7 +344,13 @@ export function verdictOf(pr, checks) {
   // Review the CodSpeed regressions after the other conditions are decided.
   if (onlyReview && failing.length === 1) return { verdict: 'review_codspeed', reasons }
   if (decided.length > 0 && !onlyReview) return { verdict: 'repair', reasons: decided.map(([name, c]) => `${name}: ${c.detail}`) }
-  if (failing.length > 0) return { verdict: 'wait', reasons }
+  if (failing.length > 0) {
+    // GitHub waits for the required checks and the merge state itself.
+    const githubOnly = failing.every(([name]) => GITHUB_CONDITIONS.has(name))
+    const mergeable = !pr.isDraft && pr.baseRefName === pr.defaultBranch
+    if (githubOnly && mergeable && pr.autoMergeAllowed === true && !pr.autoMergeRequest) return { verdict: 'auto_merge', reasons }
+    return { verdict: 'wait', reasons }
+  }
   const holds = []
   if (pr.isDraft) holds.push('the pull request is a draft')
   if (pr.baseRefName !== pr.defaultBranch) holds.push(`the base is ${pr.baseRefName}, not the default branch ${pr.defaultBranch}`)
@@ -371,9 +399,11 @@ async function apiAll(path) {
 const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
+    autoMergeAllowed
     pullRequest(number: $number) {
       number title url state isDraft merged mergeable mergeStateStatus
       headRefOid headRefName baseRefName author { login }
+      autoMergeRequest { enabledAt } mergeCommit { oid }
       commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
@@ -398,7 +428,7 @@ async function readPull(target) {
     const page = data.pullRequest
     const commit = page.commits.nodes[0]?.commit
     if (pr && commit?.oid !== pr.headRefOid) throw new Error('the head commit changed while the checks were read')
-    pr ??= { ...page, defaultBranch: data.defaultBranchRef?.name ?? null }
+    pr ??= { ...page, defaultBranch: data.defaultBranchRef?.name ?? null, autoMergeAllowed: data.autoMergeAllowed }
     const rollup = commit?.statusCheckRollup?.contexts
     contexts.push(...(rollup?.nodes ?? []))
     if (!rollup?.pageInfo.hasNextPage) break
@@ -465,7 +495,9 @@ async function evaluatePull(target, accepted) {
     defaultBranch: pr.defaultBranch,
     headSha: pr.headRefOid,
     mergeStateStatus: pr.mergeStateStatus,
+    autoMergeEnabled: Boolean(pr.autoMergeRequest),
   }
+  if (pr.merged) base.mergeCommitSha = pr.mergeCommit?.oid ?? null
   if (pr.merged || pr.state !== 'OPEN') return { ...base, ...verdictOf(pr, {}), checks: null }
 
   const headSha = pr.headRefOid
@@ -487,6 +519,7 @@ async function evaluatePull(target, accepted) {
   }
   const result = { ...base, ...verdictOf(pr, checks), checks }
   if (result.verdict === 'wait') result.wakesWatch = wakesWatch(checks)
+  if (shouldDisableAutoMerge(pr, result.verdict, checks)) result.disableAutoMerge = true
   if (key) result.codspeedReview = { key, accepted: accepted.has(key), link: codspeed.link ?? null, ...codspeed.review }
   if (checks.codspeed.review) delete checks.codspeed.review
   return result
@@ -509,11 +542,11 @@ const USAGE = [
   'usage: merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...',
   '       merge-thread-prs.mjs wait [--timeout <seconds>] [--interval <seconds>] [--accept-codspeed <key>]... <PR_URL>...',
 ].join('\n')
-const ACTIONABLE = new Set(['merge', 'review_codspeed', 'repair', 'error'])
+const ACTIONABLE = new Set(['merge', 'auto_merge', 'review_codspeed', 'repair', 'error'])
 
 // True when `wait` can stop: no pull request waits, or one needs an action.
 export function waitDone(pullRequests) {
-  return pullRequests.some((p) => ACTIONABLE.has(p.verdict)) || !pullRequests.some((p) => p.verdict === 'wait')
+  return pullRequests.some((p) => ACTIONABLE.has(p.verdict) || p.disableAutoMerge) || !pullRequests.some((p) => p.verdict === 'wait')
 }
 
 function seconds(name, value, min) {

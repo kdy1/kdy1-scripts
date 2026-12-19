@@ -4,7 +4,8 @@
 //
 // Usage:
 //   node <SKILL_DIR>/scripts/merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...
-//   node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait [--timeout <seconds>] [--interval <seconds>]
+//   node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait [--timeout <seconds> | --deadline <time>]
+//     [--interval <seconds>]
 //     [--accept-codspeed <key>]... <PR_URL>...
 //
 // For each pull request, the script checks four merge conditions:
@@ -46,7 +47,9 @@
 // every --interval seconds (default 30) until no pull request has the verdict
 // `wait`, or a pull request gets the verdict merge, auto_merge,
 // review_codspeed, repair, or error, or `disableAutoMerge`, or --timeout
-// seconds (default 540) pass.
+// seconds (default 540) pass. --deadline <time> (an ISO 8601 time) sets the
+// timeout to the seconds until that time. With an --interval longer than the
+// timeout, `wait` checks one time at the start and one time at the deadline.
 //
 // The PR watch of T3 Code (`watch_pull_request`) wakes the thread when a
 // check fails, when the required checks pass, on a new comment or review, on
@@ -540,7 +543,7 @@ async function mapLimit(items, limit, fn) {
 
 const USAGE = [
   'usage: merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...',
-  '       merge-thread-prs.mjs wait [--timeout <seconds>] [--interval <seconds>] [--accept-codspeed <key>]... <PR_URL>...',
+  '       merge-thread-prs.mjs wait [--timeout <seconds> | --deadline <time>] [--interval <seconds>] [--accept-codspeed <key>]... <PR_URL>...',
 ].join('\n')
 const ACTIONABLE = new Set(['merge', 'auto_merge', 'review_codspeed', 'repair', 'error'])
 
@@ -554,20 +557,32 @@ function seconds(name, value, min) {
   return Number(value)
 }
 
-export function parseArgs(argv) {
+// now: the current time in milliseconds, for --deadline.
+export function parseArgs(argv, now = Date.now()) {
   const [command, ...rest] = argv
   if (command !== 'check' && command !== 'wait') throw new Error(USAGE)
   const accepted = new Set()
   const targets = new Map()
   let timeout = 540
   let interval = 30
+  let limit = null
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]
-    const option = /^--(timeout|interval)(?:=(.*))?$/.exec(arg)
+    const option = /^--(timeout|interval|deadline)(?:=(.*))?$/.exec(arg)
     if (option && command === 'wait') {
       const value = option[2] ?? rest[++i]
+      if (option[1] === 'interval') {
+        interval = seconds('--interval', value, 5)
+        continue
+      }
+      if (limit && limit !== option[1]) throw new Error(`${USAGE}\n--timeout and --deadline cannot be used together`)
+      limit = option[1]
       if (option[1] === 'timeout') timeout = seconds('--timeout', value, 0)
-      else interval = seconds('--interval', value, 5)
+      else {
+        const time = /^\d{4}-\d{2}-\d{2}T/.test(value ?? '') ? Date.parse(value) : NaN
+        if (Number.isNaN(time)) throw new Error(`${USAGE}\n--deadline needs an ISO 8601 time: ${value ?? ''}`)
+        timeout = Math.max(0, Math.ceil((time - now) / 1000))
+      }
       continue
     }
     const key = arg === '--accept-codspeed' ? rest[++i] : arg.startsWith('--accept-codspeed=') ? arg.slice(18) : undefined

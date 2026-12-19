@@ -279,7 +279,7 @@ const stacked = (position, number = 7) => ({ stack: { id: 1, number, size: 2, po
 const asyncPath = (n = 1) => `repos/owner/repo/pulls/${n}/merge-async`;
 const putAsync = (n = 1, extra = []) => ["api", "--hostname", "github.com", "--method", "PUT", asyncPath(n), "-f", "merge_method=squash", "-f", "merge_action=default", ...extra];
 const pollAsync = (n = 1, uuid = "u1") => ["api", "--hostname", "github.com", `${asyncPath(n)}/${uuid}`];
-const pending = (uuid = "u1") => ({ status: "pending", details: { message: "Merge request enqueued.", uuid } });
+const pending = (uuid = "u1", details = {}) => ({ status: "pending", details: { message: "Merge request enqueued.", uuid, ...details } });
 const stackRead = (members, number = 7) => ({ args: ["api", "--hostname", "github.com", `repos/owner/repo/stacks/${number}`], json: { number, pull_requests: members } });
 const member = (number, state = "open", mergedAt = null) => ({ number, state, draft: false, merged_at: mergedAt, head: { ref: `b${number}`, sha } });
 
@@ -329,11 +329,41 @@ test("an enqueued stack merge is reported as queued", (t) => {
 test("an existing stack merge request (409) is polled instead of failing", (t) => {
   const run = fixture(t, [
     pre(url, { ...open, ...stacked(1) }),
-    { args: putAsync(), exitCode: 1, json: pending("u9"), stderr: "gh: Conflict (HTTP 409)" },
+    { args: putAsync(), exitCode: 1, json: pending("u9", { merge_method: "squash", expected_head_sha: sha }), stderr: "gh: Conflict (HTTP 409)" },
     { args: pollAsync(1, "u9"), json: { status: "merged", details: { sha } } },
     { args: view(), json: { ...merged, ...stacked(1) } },
   ], stackEnv);
   assert.equal(run("merge", url).report.results[0].outcome, "merged");
+});
+
+for (const [name, details, args] of [
+  ["a different merge method", { merge_method: "merge", expected_head_sha: sha }, []],
+  ["a missing merge method", { expected_head_sha: sha }, []],
+  ["a different head SHA", { merge_method: "squash", expected_head_sha: "b".repeat(40) }, ["--match-head-commit", sha]],
+  ["a missing head SHA", { merge_method: "squash" }, ["--match-head-commit", sha]],
+]) {
+  test(`an existing stack merge request (409) with ${name} is not adopted`, (t) => {
+    const extra = args.length ? ["-f", `sha=${sha}`] : [];
+    const run = fixture(t, [
+      pre(url, { ...open, ...stacked(1) }),
+      { args: putAsync(1, extra), exitCode: 1, json: pending("u9", details), stderr: "gh: Conflict (HTTP 409)" },
+      { args: view(), json: { ...open, ...stacked(1) } },
+    ], { ...retries, ...stackEnv });
+    const pr = run("merge", url, ...args).report.results[0];
+    assert.equal(pr.outcome, "unverified");
+    assert.equal(pr.attempts.length, 1);
+    assert.equal(pr.merge.blocked, true);
+    assert.match(pr.merge.error, /does not match/);
+  });
+}
+
+test("a new stack merge request with a different head SHA is not adopted", (t) => {
+  const run = fixture(t, [
+    pre(url, { ...open, ...stacked(1) }),
+    { args: putAsync(1, ["-f", `sha=${sha}`]), json: pending("u1", { merge_method: "squash", expected_head_sha: "b".repeat(40) }) },
+    { args: view(), json: { ...open, ...stacked(1) } },
+  ], stackEnv);
+  assert.match(run("merge", url, "--match-head-commit", sha).report.results[0].merge.error, /expected_head_sha/);
 });
 
 test("an upper layer is not merged when an open lower layer is not a target", (t) => {

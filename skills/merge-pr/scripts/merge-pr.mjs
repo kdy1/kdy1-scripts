@@ -187,6 +187,21 @@ function unauthorizedLowerLayers(identity, stack, authorized) {
   return { read, layers };
 }
 
+// Compares a pending merge request with the requested squash method and head SHA.
+// A 409 Conflict returns an existing request whose options can differ, so its
+// fields must be present and match. A new request is checked only for the fields it has.
+function requestMismatch(details, options, existing) {
+  const method = details?.merge_method;
+  const head = details?.expected_head_sha;
+  if (existing ? method !== "squash" : method != null && method !== "squash") {
+    return `merge_method is ${method ?? "missing"}, not squash`;
+  }
+  if (options.head && (existing ? head?.toLowerCase() !== options.head.toLowerCase() : head != null && head.toLowerCase() !== options.head.toLowerCase())) {
+    return `expected_head_sha is ${head ?? "missing"}, not ${options.head}`;
+  }
+  return null;
+}
+
 // Merges a stacked PR through the asynchronous merge API. A stack cannot use the
 // synchronous merge endpoints that gh pr merge uses, and it does not support auto-merge.
 // https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously
@@ -208,6 +223,15 @@ function mergeAsync(identity, stack, options, authorized) {
   // pending request that a 409 Conflict returns for an existing merge request.
   let body = parseJson(call.stdout);
   const uuid = typeof body?.details?.uuid === "string" ? body.details.uuid : null;
+  const mismatch = body?.status === "pending" ? requestMismatch(body.details, options, call.exitCode !== 0) : null;
+  if (mismatch) {
+    // The options of an existing request can differ from this request. Do not adopt it.
+    return {
+      api: "merge-async", status: body.status, message: body.details?.message ?? null, uuid, blocked: true,
+      exitCode: call.exitCode, stdout: call.stdout, stderr: call.stderr,
+      error: `The merge request${uuid ? ` ${uuid}` : ""} does not match this request: ${mismatch}`,
+    };
+  }
   const deadline = Date.now() + asyncTimeoutMs;
   while (body?.status === "pending" && uuid && Date.now() < deadline) {
     sleep(pollMs);

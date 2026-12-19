@@ -281,6 +281,9 @@ function attempt(target, options, resolved, stack, authorized) {
     result.mergedAt = pr.merged_at ?? null;
     result.mergeCommitSha = typeof pr.merge_commit_sha === "string" && pr.merge_commit_sha.trim() ? pr.merge_commit_sha : null;
     result.autoMergeRequest = pr.auto_merge ?? null;
+    // The helper sent no merge request, so a later state does not confirm this request.
+    // For example, a mismatched existing request can merge another head before this read.
+    if (merge.blocked) throw new Error(merge.error);
     if (result.state === "MERGED") {
       if (!result.mergeCommitSha) throw new Error("Merged PR has no merge commit SHA");
       result.outcome = "merged";

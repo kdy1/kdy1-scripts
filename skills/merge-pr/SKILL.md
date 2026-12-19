@@ -74,7 +74,7 @@ The helper reads the PR through REST after each attempt, even when the merge com
 - `merged`: GitHub confirms merged state and a merge commit SHA. Report completion with its URL and SHA.
 - `queued`: GitHub confirms open state, and the CLI explicitly confirms queue registration or the asynchronous merge API returns `enqueued`. Report queued and pending.
 - `auto_merge_pending`: GitHub confirms open state with non-null `autoMergeRequest`. Report auto-merge enabled and pending.
-- `unverified`: State, commit SHA, or the outcome cannot be confirmed. Report the verification error and any known state.
+- `unverified`: State, commit SHA, or the outcome cannot be confirmed. Report the verification error and any known state. A result with `merge.blocked` set is always `unverified`, also when the REST read shows a merged PR, because the helper sent no merge request.
 
 Queue eligibility or a promise to add the PR when ready does not confirm registration. Unknown or suppressed CLI output does not establish a queued result. Pending outcomes are not completed merges. Do not block the attempt because a queue applies or add `--admin` to bypass it.
 

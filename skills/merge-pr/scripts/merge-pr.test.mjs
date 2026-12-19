@@ -385,6 +385,31 @@ for (const [name, details, args] of [
   });
 }
 
+test("a mismatched existing request stays unverified when the PR merges before the REST read", (t) => {
+  const run = fixture(t, [
+    pre(url, { ...open, ...stacked(1) }),
+    { args: putAsync(1, ["-f", `sha=${sha}`]), exitCode: 1, json: pending("u9", { merge_method: "squash", expected_head_sha: "b".repeat(40) }), stderr: "gh: Conflict (HTTP 409)" },
+    { args: view(), json: { ...merged, ...stacked(1) } },
+  ], stackEnv);
+  const result = run("merge", url, "--no-auto", "--match-head-commit", sha);
+  assert.equal(result.status, 1);
+  const pr = result.report.results[0];
+  assert.equal(pr.outcome, "unverified");
+  assert.equal(pr.state, "MERGED");
+  assert.match(pr.verification.error, /does not match/);
+});
+
+test("a blocked upper layer stays unverified when the PR merges before the REST read", (t) => {
+  const run = fixture(t, [
+    pre(url2, { ...open, ...stacked(2) }),
+    stackRead([member(1), member(2)]),
+    { args: view(url2), json: { ...merged2, ...stacked(2) } },
+  ], stackEnv);
+  const pr = run("merge", url2).report.results[0];
+  assert.equal(pr.outcome, "unverified");
+  assert.match(pr.verification.error, /lower stack layers/);
+});
+
 test("a new stack merge request with a different head SHA is not adopted", (t) => {
   const run = fixture(t, [
     pre(url, { ...open, ...stacked(1) }),

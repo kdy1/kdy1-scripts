@@ -3,6 +3,8 @@
 //
 // Usage:
 //   node <SKILL_DIR>/scripts/merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...
+//   node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait [--timeout <seconds>] [--interval <seconds>]
+//     [--accept-codspeed <key>]... <PR_URL>...
 //
 // For each pull request, the script checks four merge conditions:
 //
@@ -16,6 +18,9 @@
 // - ci: every required check of the head commit passed.
 // - conflict: GitHub reports no merge conflict.
 //
+// A condition that fails only because a bot or a check has not finished on
+// the head commit yet has `pending: true`.
+//
 // Each pull request gets a `verdict`:
 //
 // - merge: all conditions pass, and the pull request can be merged now.
@@ -23,15 +28,24 @@
 //   every regressed benchmark. The agent decides whether the improvements
 //   outweigh the regressions, and runs the check again with the `key` of
 //   `codspeedReview` to accept them.
-// - repair: at least one condition fails.
+// - repair: at least one condition fails, and the failure is not pending.
+// - wait: every failing condition is pending, or only an unaccepted CodSpeed
+//   review waits for other pending conditions. Waiting can make the pull
+//   request ready.
 // - hold: all conditions pass, but the pull request cannot be merged now, for
 //   example because it is a draft or a stack layer on another branch.
 // - skip: the pull request is merged or closed.
 // - error: a query for this pull request failed.
 //
+// `check` evaluates each pull request one time. `wait` evaluates them again
+// every --interval seconds (default 30) until no pull request has the verdict
+// `wait`, or a pull request gets the verdict merge, review_codspeed, repair,
+// or error, or --timeout seconds (default 540) pass.
+//
 // The script prints one JSON object to stdout. It exits with 0 when every
 // pull request was evaluated, with 1 when a query of a pull request failed,
-// and with 2 when the arguments are wrong.
+// and with 2 when the arguments are wrong. A timeout of `wait` is not an
+// error: `timedOut` is true.
 
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -60,6 +74,12 @@ function fail(detail, extra = {}) {
   return { ok: false, detail, ...extra }
 }
 
+// A failure that can change without a repair, because a bot or a check has
+// not finished on the head commit yet.
+function pending(detail, extra = {}) {
+  return fail(detail, { pending: true, ...extra })
+}
+
 function latest(items) {
   const time = (c) => Date.parse(c.updated_at ?? c.created_at ?? 0)
   return [...items].sort((a, b) => time(b) - time(a))[0]
@@ -73,13 +93,15 @@ export function parsePullUrl(value) {
 }
 
 // reactions: the +1 reactions of the pull request. comments: its issue
-// comments.
+// comments. Codex puts the +1 reaction when its review has no findings, so a
+// missing reaction is pending until Codex completed a review of the head
+// commit that has findings.
 export function evaluateCodex(reactions, comments, headSha) {
-  if (!reactions.some((r) => r.content === '+1' && r.user?.login === CODEX_LOGIN)) {
-    return fail(`no +1 reaction from ${CODEX_LOGIN}`)
-  }
+  const plusOne = reactions.some((r) => r.content === '+1' && r.user?.login === CODEX_LOGIN)
   const states = comments.filter((c) => c.user?.login === CODEX_LOGIN && CODEX_STATE.test(c.body ?? ''))
-  if (states.length === 0) return fail('no Codex review state')
+  if (states.length === 0) {
+    return plusOne ? fail('no Codex review state') : pending(`no +1 reaction from ${CODEX_LOGIN}, and no Codex review state yet`)
+  }
   let review
   try {
     review = JSON.parse(CODEX_STATE.exec(latest(states).body)[1]).code_review
@@ -88,10 +110,11 @@ export function evaluateCodex(reactions, comments, headSha) {
   }
   if (!review) return fail('the Codex review state has no code review')
   if (review.commit_sha !== headSha) {
-    return fail(`Codex reviewed ${String(review.commit_sha).slice(0, 7)}, not the head ${headSha.slice(0, 7)}`)
+    return pending(`Codex reviewed ${String(review.commit_sha).slice(0, 7)}, not the head ${headSha.slice(0, 7)}`)
   }
-  if (review.status !== 'completed') return fail(`the Codex review is ${review.status}`)
+  if (review.status !== 'completed') return pending(`the Codex review is ${review.status}`)
   if (review.has_unresolved_findings !== false) return fail('the Codex review has unresolved findings')
+  if (!plusOne) return pending(`no +1 reaction from ${CODEX_LOGIN} yet`)
   return pass(`+1, reviewed ${headSha.slice(0, 7)}`)
 }
 
@@ -199,7 +222,7 @@ export function evaluateCodspeed(configured, comments, checkRuns, headSha) {
   if (analysis) {
     const title = analysis.output?.title ?? analysis.name
     const link = analysis.details_url ?? analysis.html_url ?? null
-    if (analysis.status !== 'completed') return fail(`the CodSpeed analysis is ${analysis.status}`, { source: 'check_run', link })
+    if (analysis.status !== 'completed') return pending(`the CodSpeed analysis is ${analysis.status}`, { source: 'check_run', link })
     const report = reportOf(analysis.output?.summary ?? '')
     if (analysis.conclusion !== 'success' || /regress|degrade/i.test(title) || report.regressedCount > 0) {
       return regressionResult(`CodSpeed: ${title} (${analysis.conclusion})`, 'check_run', link, { title, ...report })
@@ -208,10 +231,10 @@ export function evaluateCodspeed(configured, comments, checkRuns, headSha) {
   }
   if (comment) return comment
 
-  if (runs.length === 0) return fail('no CodSpeed result, and no check has run on the head commit')
+  if (runs.length === 0) return pending('no CodSpeed result, and no check has run on the head commit')
   const running = runs.filter((r) => r.status !== 'completed')
   if (running.length > 0) {
-    return fail(`no CodSpeed result yet, and ${running.length} checks are still running: ${running.map((r) => r.name).join(', ')}`)
+    return pending(`no CodSpeed result yet, and ${running.length} checks are still running: ${running.map((r) => r.name).join(', ')}`)
   }
   const jobs = runs.filter((r) => /codspeed/i.test(r.name))
   const ran = jobs.filter((r) => r.conclusion !== 'skipped')
@@ -259,11 +282,14 @@ export function evaluateCi(contexts, requiredNames) {
   })
   const failing = summary.filter((c) => !c.ok)
   if (failing.length === 0) return pass(`${summary.length} required checks passed`, { required: summary })
-  return fail(`required checks not passed: ${failing.map((c) => `${c.name} (${c.result})`).join(', ')}`, { required: summary })
+  const detail = `required checks not passed: ${failing.map((c) => `${c.name} (${c.result})`).join(', ')}`
+  // Pending while no required check finished with a failure.
+  return failing.every((c) => !c.done) ? pending(detail, { required: summary }) : fail(detail, { required: summary })
 }
 
 export function evaluateConflict(mergeable, mergeStateStatus) {
   if (mergeable === 'CONFLICTING' || mergeStateStatus === 'DIRTY') return fail('the pull request has a merge conflict')
+  if (mergeable === 'UNKNOWN') return pending(`GitHub did not compute the merge state (${mergeable}, ${mergeStateStatus})`)
   if (mergeable !== 'MERGEABLE') return fail(`GitHub did not compute the merge state (${mergeable}, ${mergeStateStatus})`)
   return pass(`no conflict (${mergeStateStatus})`)
 }
@@ -273,10 +299,13 @@ export function verdictOf(pr, checks) {
   if (pr.merged) return { verdict: 'skip', reasons: ['the pull request is merged'] }
   if (pr.state !== 'OPEN') return { verdict: 'skip', reasons: [`the pull request is ${pr.state.toLowerCase()}`] }
   const failing = Object.entries(checks).filter(([, c]) => !c.ok)
-  if (failing.length === 1 && failing[0][0] === 'codspeed' && checks.codspeed.review) {
-    return { verdict: 'review_codspeed', reasons: [`codspeed: ${checks.codspeed.detail}`] }
-  }
-  if (failing.length > 0) return { verdict: 'repair', reasons: failing.map(([name, c]) => `${name}: ${c.detail}`) }
+  const reasons = failing.map(([name, c]) => `${name}: ${c.detail}`)
+  const decided = failing.filter(([, c]) => !c.pending)
+  const onlyReview = decided.length === 1 && decided[0][0] === 'codspeed' && checks.codspeed.review
+  // Review the CodSpeed regressions after the other conditions are decided.
+  if (onlyReview && failing.length === 1) return { verdict: 'review_codspeed', reasons }
+  if (decided.length > 0 && !onlyReview) return { verdict: 'repair', reasons: decided.map(([name, c]) => `${name}: ${c.detail}`) }
+  if (failing.length > 0) return { verdict: 'wait', reasons }
   const holds = []
   if (pr.isDraft) holds.push('the pull request is a draft')
   if (pr.baseRefName !== pr.defaultBranch) holds.push(`the base is ${pr.baseRefName}, not the default branch ${pr.defaultBranch}`)
@@ -443,15 +472,38 @@ async function mapLimit(items, limit, fn) {
   return results
 }
 
-const USAGE = 'usage: merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...'
+const USAGE = [
+  'usage: merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...',
+  '       merge-thread-prs.mjs wait [--timeout <seconds>] [--interval <seconds>] [--accept-codspeed <key>]... <PR_URL>...',
+].join('\n')
+const ACTIONABLE = new Set(['merge', 'review_codspeed', 'repair', 'error'])
+
+// True when `wait` can stop: no pull request waits, or one needs an action.
+export function waitDone(pullRequests) {
+  return pullRequests.some((p) => ACTIONABLE.has(p.verdict)) || !pullRequests.some((p) => p.verdict === 'wait')
+}
+
+function seconds(name, value, min) {
+  if (!/^\d+$/.test(value ?? '') || Number(value) < min) throw new Error(`${USAGE}\n${name} needs an integer of at least ${min}: ${value ?? ''}`)
+  return Number(value)
+}
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv
-  if (command !== 'check') throw new Error(USAGE)
+  if (command !== 'check' && command !== 'wait') throw new Error(USAGE)
   const accepted = new Set()
   const targets = new Map()
+  let timeout = 540
+  let interval = 30
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]
+    const option = /^--(timeout|interval)(?:=(.*))?$/.exec(arg)
+    if (option && command === 'wait') {
+      const value = option[2] ?? rest[++i]
+      if (option[1] === 'timeout') timeout = seconds('--timeout', value, 0)
+      else interval = seconds('--interval', value, 5)
+      continue
+    }
     const key = arg === '--accept-codspeed' ? rest[++i] : arg.startsWith('--accept-codspeed=') ? arg.slice(18) : undefined
     if (key !== undefined) {
       if (!/^[0-9a-f]{16}$/.test(key ?? '')) throw new Error(`${USAGE}\ninvalid key: ${key ?? ''}`)
@@ -464,7 +516,19 @@ export function parseArgs(argv) {
   }
   if (targets.size === 0) throw new Error(`${USAGE}\nno pull request URL`)
   const sorted = [...targets.values()].sort((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number)
-  return { accepted, targets: sorted }
+  return { command, accepted, targets: sorted, timeout, interval }
+}
+
+async function evaluateAll(args) {
+  return mapLimit(args.targets, CONCURRENCY, (target) =>
+    evaluatePull(target, args.accepted).catch((error) => ({
+      url: `https://github.com/${target.repo}/pull/${target.number}`,
+      repo: target.repo,
+      number: target.number,
+      verdict: 'error',
+      reasons: [error.message],
+    })),
+  )
 }
 
 async function main(argv) {
@@ -475,19 +539,27 @@ async function main(argv) {
     console.error(error.message)
     return 2
   }
-  const pullRequests = await mapLimit(args.targets, CONCURRENCY, (target) =>
-    evaluatePull(target, args.accepted).catch((error) => ({
-      url: `https://github.com/${target.repo}/pull/${target.number}`,
-      repo: target.repo,
-      number: target.number,
-      verdict: 'error',
-      reasons: [error.message],
-    })),
-  )
+  const started = Date.now()
+  let pullRequests = await evaluateAll(args)
+  let timedOut = false
+  if (args.command === 'wait') {
+    for (;;) {
+      if (waitDone(pullRequests)) break
+      const left = args.timeout * 1000 - (Date.now() - started)
+      if (left <= 0) {
+        timedOut = true
+        break
+      }
+      await sleep(Math.min(args.interval * 1000, left))
+      pullRequests = await evaluateAll(args)
+    }
+  }
   const used = new Set(pullRequests.map((p) => p.codspeedReview?.key).filter(Boolean))
   const byVerdict = {}
   for (const p of pullRequests) (byVerdict[p.verdict] ??= []).push(p.url)
+  const waited = args.command === 'wait' ? { waitedSeconds: Math.round((Date.now() - started) / 1000), timedOut } : {}
   console.log(JSON.stringify({
+    ...waited,
     byVerdict,
     unmatchedAcceptKeys: [...args.accepted].filter((k) => !used.has(k)),
     pullRequests,

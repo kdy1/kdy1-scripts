@@ -248,9 +248,8 @@ function mergeAsync(identity, stack, options, authorized) {
 }
 
 function attempt(target, options, resolved, stack, authorized) {
-  const { identity, lookup } = resolved;
   let merge;
-  if (stack && identity) merge = mergeAsync(identity, stack, options, authorized);
+  if (stack && resolved.identity) merge = mergeAsync(resolved.identity, stack, options, authorized);
   else {
     const repoArgs = options.repo ? ["--repo", options.repo] : [];
     const args = ["pr", "merge", target, "--squash"];
@@ -258,6 +257,12 @@ function attempt(target, options, resolved, stack, authorized) {
     if (options.head) args.push("--match-head-commit", options.head);
     merge = { api: "gh pr merge", ...runGh([...args, ...repoArgs]) };
   }
+  // A failed lookup can be transient, so look the PR up again after each merge command.
+  if (!resolved.identity) {
+    Object.assign(resolved, resolveIdentity(target, options));
+    if (resolved.identity) authorized.add(identityKey(resolved.identity));
+  }
+  const { identity, lookup } = resolved;
   const verification = identity ? readPullRequest(identity) : lookup;
   const result = {
     target, url: pullRequestIdentity(target) ? target : null,

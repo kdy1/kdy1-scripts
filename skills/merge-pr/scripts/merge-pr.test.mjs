@@ -78,6 +78,34 @@ test("bare PR number keeps current-repository lookup before REST reads", (t) => 
   assert.equal(run("merge", "1").report.results[0].outcome, "merged");
 });
 
+test("a failed lookup of a bare PR number is repeated after the merge command", (t) => {
+  const lookup = ["pr", "view", "1", "--json", "url"];
+  const run = fixture(t, [
+    { args: lookup, exitCode: 1, stderr: "Network unavailable" },
+    { args: merge("1") },
+    { args: lookup, json: { url } },
+    { args: view(), json: merged },
+  ]);
+  const pr = run("merge", "1").report.results[0];
+  assert.equal(pr.outcome, "merged");
+  assert.equal(pr.url, url);
+});
+
+test("a lookup that fails again is retried on the next attempt", (t) => {
+  const lookup = ["pr", "view", "1", "--json", "url"];
+  const run = fixture(t, [
+    { args: lookup, exitCode: 1, stderr: "Network unavailable" },
+    { args: merge("1"), exitCode: 1, stderr: "connection reset" },
+    { args: lookup, exitCode: 1, stderr: "Network unavailable" },
+    { args: merge("1"), exitCode: 1, stderr: "Pull request #1 was already merged" },
+    { args: lookup, json: { url } },
+    { args: view(), json: merged },
+  ], retries);
+  const pr = run("merge", "1").report.results[0];
+  assert.equal(pr.outcome, "merged");
+  assert.equal(pr.attempts.length, 2);
+});
+
 test("head matching alone retains auto", (t) => {
   const run = fixture(t, [
     pre(),

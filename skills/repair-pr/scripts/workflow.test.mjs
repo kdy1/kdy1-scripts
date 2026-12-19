@@ -56,7 +56,9 @@ else if (a[0] === 'api') {
      if(d.nativeStackError) fail(d.nativeStackError);
      if(d.nativeStackGraphQLError) emit({errors:[{message:d.nativeStackGraphQLError}]});
      else {
-       const node={url:d.prURL||'https://github.com/owner/repo/pull/1',headRefName:'fix',headRefOid:d.remote,baseRefName:d.base||'main',baseRefOid:d.start,stack:d.nativeStack??null,...d.nativeIdentity};
+       const number=Number(a.find(x=>x.startsWith('number=')).slice(7));
+       const item=pr(number);
+       const node={url:item.html_url,headRefName:item.head.ref,headRefOid:item.head.sha,baseRefName:item.base.ref,baseRefOid:item.base.sha,stack:d.nativeStacks?.[number]??d.nativeStack??null,...d.nativeIdentity};
        if(d.nativeStackMissing) delete node.stack;
        emit({data:{repository:{pullRequest:node}}});
      }
@@ -598,4 +600,40 @@ test('finish-threads rereads maintainer permission and blocks writes when it is 
   f.update({permissions:{Bob:'gh: Must have push access to view collaborator permission. (HTTP 403)'}});
   assert.match(f.run('finish-threads','--session',f.session).stderr,/maintainer status unknown for Bob \(gh: Must have push access/);
   f.update({permissions:{Bob:{permission:'admin'}}});assert.equal(f.ok('finish-threads','--session',f.session).outcomes.PRRT_maint.resolve.state,'verified');
+});
+
+test('preflight distinguishes an independent dependent PR from a missing stack layer', t => {
+  const f = fixture(t);
+  const url = n => 'https://github.com/owner/repo/pull/' + n;
+  const repo = { full_name: 'owner/repo' };
+  const child = (number, ref) => ({
+    number, html_url: url(number), state: 'open',
+    head: { ref, sha: f.start, repo }, base: { ref: 'fix', sha: f.start, repo },
+  });
+  const layers = ['fix', 'upper'].map((branch, i) => ({
+    pr: url(i + 1), branch, headRepository: 'github.com/owner/repo',
+  }));
+  const dir = join(f.repo, '.git', 'codex-stack-coordination');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    version: 1, recoveries: [], stacks: [{ id: 'stack', phase: 'ready', layers }],
+  }));
+  const prs = { 2: child(2, 'upper'), 3: child(3, 'sibling') };
+  const catalog = { branches: layers.map(l => ({ name: l.branch, pr: { url: l.pr } })) };
+  const nativeStacks = { 1: { id: 'a' }, 2: { id: 'a' } };
+  f.update({ catalog, prs, nativeStacks, relationships: Object.values(prs) });
+  const check = f.ok('preflight');
+  assert.deepEqual(check.externalDependents.map(p => p.url), [url(3)]);
+  assert.deepEqual(check.stack.layers, layers);
+
+  f.update({ nativeStacks: { ...nativeStacks, 3: { id: 'a' } } });
+  assert.match(f.run('preflight').stdout, /relationship missing/);
+  f.update({ nativeStacks, nativeStackMissing: true });
+  assert.match(f.run('preflight').stdout, /native stack identity/);
+  f.update({ nativeStackMissing: false, relationships: [child(3, 'stale')] });
+  assert.match(f.run('preflight').stdout, /relationship missing/);
+  f.update({ relationships: [child(3, 'main')] });
+  assert.match(f.run('preflight').stdout, /relationship missing/);
+  f.update({ relationships: Object.values(prs), catalog: { branches: [] } });
+  assert.match(f.run('preflight').stdout, /relationship missing/);
 });

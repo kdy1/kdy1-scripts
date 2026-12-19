@@ -25,6 +25,35 @@ function readNativeStack(pr) {
     && Object.hasOwn(node, 'stack'), 'Incomplete or changed native stack identity');
   return node.stack;
 }
+// A branch may be the base of several independent PRs. The registry describes
+// one ordered stack. Never append a sibling as if it depended on its peer.
+function externalDependents(report, relationships) {
+  const { pr, stack, stackStates, catalog } = report;
+  const extra = relationships.filter(item => !stack.layers.some(l => l.pr === canonicalPr(item.html_url)));
+  if (!extra.length) return [];
+  const next = stackStates[stackStates.findIndex(p => p.url === pr.url) + 1];
+  const blocker = 'GitHub stack relationship missing from registry';
+  assert(next?.state === 'OPEN' && next.baseBranch === pr.headBranch
+    && catalog?.branches?.some(b => b.name === next.headBranch && b.pr?.url === next.url)
+    && catalog.branches.some(b => b.name === pr.headBranch && b.pr?.url === pr.url), blocker);
+  const native = readNativeStack(pr);
+  assert(typeof native?.id === 'string' && native.id && readNativeStack(next)?.id === native.id, blocker);
+  return extra.map(item => {
+    const url = canonicalPr(item.html_url);
+    assert(item.base?.ref === pr.headBranch && item.head?.ref && item.head.ref !== pr.baseBranch
+      && !catalogContains(catalog, { url, headBranch: item.head.ref }), blocker);
+    const child = readPR(url);
+    assert(child.url === url && child.state === 'OPEN' && child.repository === pr.headRepository
+      && child.headRepository === `${pr.host}/${item.head.repo?.full_name}`.toLowerCase()
+      && child.baseBranch === pr.headBranch && child.headBranch === item.head.ref
+      && child.headSha === item.head.sha && !stack.layers.some(l => l.branch === child.headBranch
+        && l.headRepository === child.headRepository), blocker);
+    const other = readNativeStack(child);
+    assert(other === null || (typeof other?.id === 'string' && other.id && other.id !== native.id), blocker);
+    return child;
+  });
+}
+
 export function preflight(prArg, ownership = null) {
   const report = { ready: false, blockers: [], stack: null };
   try {
@@ -106,7 +135,7 @@ export function preflight(prArg, ownership = null) {
     if (report.stack) {
       report.stackStates = report.stack.layers.map(l => l.pr === pr.url ? pr : readPR(l.pr));
       report.firstOpenLayer = validateStackState(report.stack.layers, report.stackStates);
-      if (relationships.some(item => !report.stack.layers.some(l => l.pr === canonicalPr(item.html_url)))) report.blockers.push('GitHub stack relationship missing from registry');
+      report.externalDependents = externalDependents(report, relationships);
     }
   } catch (error) { report.blockers.push(error.message); }
   report.ready = report.blockers.length === 0;

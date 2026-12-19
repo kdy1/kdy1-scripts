@@ -24,6 +24,8 @@ Keep two distinct sets:
 - **Code-change scope:** the requested PRs, initially the target PR only.
 - **Restack scope:** those layers and upper descendants whose parent history changes or whose alignment is part of the request. Upper layers receive only history replay and necessary conflict resolution unless also in code-change scope.
 
+Replay only verified descendants in the owned stack. When repair preflight reports `externalDependents`, preserve their heads, bases and bodies. Report any follow-up they need, including when a rewritten parent changes their diff.
+
 The lowest changed layer anchors the cascade. Its unchanged parent and unrelated lower layers stay outside mutation scope. Preserve out-of-scope local/remote tips and PR bases and bodies. A PR's base SHA can advance naturally when its parent changes; this alone does not require metadata edits.
 
 ## Make the requested change

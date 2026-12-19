@@ -19,7 +19,8 @@ another skill, an agent, a schedule, or an automation. The invocation
 authorizes these actions on the pull requests of the thread, and no others:
 
 - Merge each pull request that the [check](#check-the-pull-requests) marks as
-  `merge`, through `$merge-pr`.
+  `merge`: through `$merge-pr` first, and in another way when `$merge-pr`
+  does not merge it (see [Merge](#merge)).
 - Invoke `$repair-pr` on each pull request that the check marks as `repair`,
   in each round of the [loop](#loop).
 
@@ -128,8 +129,9 @@ with the reason) when it cannot make progress:
   the same reasons.
 - **too many repairs**: it needs `$repair-pr` again after 10 invocations on
   it in this run.
-- **merge failure**: `$merge-pr` did not merge it in two rounds, at the same
-  head commit, while its verdict was `merge`.
+- **cannot merge**: the merge failed for a cause that no merge method and no
+  `$repair-pr` can change, for example the account has no permission to
+  merge into the base branch.
 - **error**: it has the verdict `error` in two rounds one after the other.
 - **wait timeout**: it has the verdict `wait`, and 60 minutes or more passed
   from the `checkedAt` of the first check in this run that gave it the
@@ -138,8 +140,8 @@ with the reason) when it cannot make progress:
   belongs to another repository.
 
 Do not stop a target for other reasons. A new commit from `$repair-pr`
-starts a new attempt: count the wait time and the merge failures again from
-zero for the new head commit.
+starts a new attempt: count the wait time again from zero for the new head
+commit.
 
 ## Review the CodSpeed regressions
 
@@ -192,11 +194,20 @@ tool with `merge-pr`) as a handoff with these constraints:
 - Pass `--no-auto`: merge now, or do not merge.
 
 Follow the instructions of `$merge-pr` for the merge and its verification.
-Do not merge in another way. Do not use `--admin` or auto-merge.
 
-If `$merge-pr` does not report `merged` for a pull request, record the error.
-The next round checks that pull request again. For example, an earlier merge
-in this round can make a conflict, and the next check gives `repair`.
+If `$merge-pr` does not report `merged` for a pull request, find the cause
+from its error:
+
+- When the pull request must change, for example an earlier merge in this
+  round made a conflict, do not merge it now. The next round checks it again
+  and gives `repair`.
+- In other cases, merge it in another way, for example with the
+  `pull_request_merge` tool of T3 Code, or with
+  `gh pr merge <PR_URL> --squash --match-head-commit <headSha>`. Merge only
+  the `headSha` of the check. Do not use `--admin`: it skips the required
+  checks of the base branch.
+
+Record each merge error for the report.
 
 ## Repair
 
@@ -293,7 +304,7 @@ request, give the linked URL and title, and:
   benchmarks and the reason that you accepted them.
 - **Closed**: the pull request was closed, not merged.
 - **Stopped**: the stop reason from the [loop](#loop), the last verdict
-  reasons, the last error from `$merge-pr` if any, the final head SHA, and a
+  reasons, the last merge error if any, the final head SHA, and a
   summary of the `$repair-pr` results: the repaired problems and commits, the
   resolved threads, and what it did not repair.
 

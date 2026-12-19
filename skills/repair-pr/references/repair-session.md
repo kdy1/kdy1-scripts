@@ -38,13 +38,24 @@ node "<helper>" session init --file <session> --pr <url> --stack-file <ownership
 
 The existing task snapshot needs a `layers` array in bottom-to-top registry order. Each layer has `pr` (exact URL), `headRepository` (`host/owner/repo`), `branch`, `headSha` (full pre-change commit SHA), `baseBranch`, and, for every child, `inheritedBoundary` (verified old inherited parent SHA). Keep other snapshot fields required by `manage-stacked-prs`. Initialization checks membership, held ownership, local ancestry, and authenticated remote identities/heads/bases. It cannot decide whether an inherited boundary reflects the intended layer contract; the stack workflow must establish that fact.
 
-## Rebase the target
+## Integrate the immediate base
 
-Initialize the session on the exact remote PR head. Save the original head and each inherited boundary before moving any ref. For a conflict or an explicit rebase request, fetch the immediate base with the verified remote and branch names from preflight.
+Initialize the session on the exact remote PR head. Save the original head and each inherited boundary before moving any ref. Fetch the immediate base with the verified remote and branch names from preflight.
 
 ```sh
 git fetch --no-tags "$baseRemote" "+refs/heads/$baseBranch:refs/remotes/$baseRemote/$baseBranch"
 onto=$(git rev-parse --verify "refs/remotes/$baseRemote/$baseBranch")
+```
+
+Use the procedure for the selected method.
+
+### Merge the base into the target
+
+Run `git merge "$onto"` on the PR branch. Resolve conflicts, stage the intended paths and finish the merge. Verify that the first parent is the original PR head and the second is the fetched base. Run focused tests. Record the merge commit as a `problem` with `kind: "merge"`, evidence, validation and an empty `threads` array. The original head remains the start of the repair inventory. An ordinary PR uses a fast-forward push.
+
+### Rebase the target
+
+```sh
 git rebase --no-update-refs --reapply-cherry-picks --empty=keep --onto "$onto" "$oldBoundary"
 ```
 

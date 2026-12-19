@@ -34,7 +34,9 @@ wait.
 
 Run the loop in this conversation. Wait only as [Wait](#wait) tells: with
 the PR watch of T3 Code, or with the `wait` command of the script. Do not
-schedule a later run, start a background agent, or create an automation.
+schedule a later run or create an automation. Start subagents only for the
+parallel repairs of a round (see [Repair](#repair)), and wait for them in
+this conversation.
 
 ## Find the pull requests of the thread
 
@@ -83,8 +85,9 @@ head commit has `pending: true`. Waiting can make it pass.
   the merge state after a few tries, the condition is pending.
 
 The script prints one JSON object. `checkedAt` is the time of the check.
-`byVerdict` groups the URLs by verdict. `waitMode` tells how to
-[wait](#wait). Each item of `pullRequests` has `verdict`, `reasons`,
+`byVerdict` groups the URLs by verdict. `repairBatch` and `repairDeferred`
+tell which pull requests to [repair](#repair) in this round. `waitMode` tells
+how to [wait](#wait). Each item of `pullRequests` has `verdict`, `reasons`,
 `headSha`, `autoMergeEnabled`, and `checks` with `ok` and `detail` for each
 condition. A merged pull request has `mergeCommitSha`. An item has
 `disableAutoMerge: true` when its auto-merge must be disabled (see
@@ -145,8 +148,8 @@ with the reason) when it cannot make progress:
 - **wait timeout**: it has the verdict `wait`, and 60 minutes or more passed
   from the `checkedAt` of the first check in this run that gave it the
   verdict `wait` at the same head commit, to the `checkedAt` of this check.
-- **other repository**: it needs `$repair-pr`, but the current checkout
-  belongs to another repository.
+- **other repository**: it needs `$repair-pr`, but no local checkout of its
+  repository exists.
 
 Do not stop a target for other reasons. A new commit from `$repair-pr`
 starts a new attempt: count the wait time again from zero for the new head
@@ -253,28 +256,48 @@ pull request becomes ready to merge now (verdict `merge`), merge it as usual.
 
 ## Repair
 
-After the merges of the round, invoke `$repair-pr` once for each pull request
-with the verdict `repair`, one at a time:
+After the merges of the round, repair the pull requests of `repairBatch` in
+the check output, all at the same time. `repairBatch` has at most one pull
+request of each stack: the lowest layer with the verdict `repair`.
+`repairDeferred` lists the other layers with the verdict `repair`. Do not
+repair them in this round, because the repair of the lower layer can restack
+them. The next round checks them again.
 
-- In Claude Code, use the `Skill` tool with the skill `repair-pr` and the
-  pull request URL as `args`.
-- In other agents, invoke `$repair-pr <PR_URL>`.
+For each pull request of `repairBatch`, start one subagent, and start all of
+them before you wait for the first one:
 
-Follow the instructions of `$repair-pr` completely for each invocation, and
-finish one invocation before you start the next. `$repair-pr` decides what to
-repair and what to report. Do not repair a pull request in another way.
-Record the head commit before and after each invocation. Do not merge a
+- In Claude Code, use the `Agent` tool, with one call for each pull request
+  in the same message.
+- In other agents, use the tool of the agent that starts subagents.
+
+Give each subagent this brief:
+
+- Invoke `$repair-pr <PR_URL>` (in Claude Code, the `Skill` tool with the
+  skill `repair-pr` and the pull request URL as `args`), and follow its
+  instructions completely.
+- The invocation comes from `$merge-thread-prs`, which the human invoked.
+- Work in a new linked worktree of the repository for that pull request, not
+  in the checkout of this conversation, so that the repairs do not change
+  each other's files.
+- Do not merge, approve, or post comments other than the ones that
+  `$repair-pr` permits.
+- Report the head commit before and after, the repaired problems and
+  commits, the thread outcomes, and what was not repaired.
+
+When the account of this thread needs a setup in each subagent (for example
+a bot account that registers each agent thread), put that setup at the start
+of the brief.
+
+Wait until every subagent of the round has finished. `$repair-pr` decides
+what to repair and what to report. Do not repair a pull request in another
+way. Record the head commit before and after each repair. Do not merge a
 pull request in the round of its repair. The next round checks the new head
 commit, and usually waits for the bots and checks on it.
 
-Before the first invocation of the run, record the current branch (or the
-commit for a detached HEAD) of the checkout. `$repair-pr` checks out each
-pull request branch. When the loop ends, and the working tree is clean,
-switch back to the recorded branch or commit.
-
-`$repair-pr` needs a checkout of the pull request's repository. If the
-current checkout belongs to another repository, do not invoke it for that
-pull request, and stop the target.
+`$repair-pr` needs a checkout of the pull request's repository. If no local
+checkout of that repository exists, do not start a repair for that pull
+request, and stop the target. When the loop ends, remove the worktrees of
+the repairs that are clean.
 
 ## Wait
 

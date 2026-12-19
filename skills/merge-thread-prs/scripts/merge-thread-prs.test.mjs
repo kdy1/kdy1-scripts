@@ -15,6 +15,7 @@ import {
   evaluateConflict,
   parseArgs,
   parsePullUrl,
+  repairBatchOf,
   reportOf,
   shouldDisableAutoMerge,
   verdictOf,
@@ -191,6 +192,24 @@ test('wakesWatch and waitModeOf', () => {
   assert.equal(waitModeOf([p('wait', true), p('hold')]), 'watch')
   assert.equal(waitModeOf([p('wait', true), p('wait', false)]), 'script')
   assert.equal(waitModeOf([p('wait', false)]), 'script')
+})
+
+test('repairBatchOf: one repair per stack, lowest layer first', () => {
+  const p = (number, base, head, verdict, repo = 'o/r') => ({ url: `u/${number}`, repo, number, baseRefName: base, headRefName: head, verdict })
+  const prs = [
+    p(1, 'main', 'a', 'merge'),
+    p(2, 'a', 'b', 'repair'),
+    p(3, 'b', 'c', 'repair'),
+    p(4, 'main', 'd', 'repair'),
+    p(5, 'main', 'e', 'repair', 'o/other'),
+    p(6, 'e', 'f', 'hold', 'o/other'),
+  ]
+  assert.deepEqual(repairBatchOf(prs), { repairBatch: ['u/2', 'u/4', 'u/5'], repairDeferred: ['u/3'] })
+
+  assert.deepEqual(repairBatchOf([p(1, 'main', 'a', 'merge')]), { repairBatch: [], repairDeferred: [] })
+
+  const cycle = [p(1, 'b', 'a', 'repair'), p(2, 'a', 'b', 'repair')]
+  assert.equal(repairBatchOf(cycle).repairBatch.length, 1)
 })
 
 test('conflict: needs a computed, mergeable state', () => {

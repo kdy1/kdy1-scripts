@@ -16,8 +16,11 @@ import {
   parseArgs,
   parsePullUrl,
   reportOf,
+  shouldDisableAutoMerge,
   verdictOf,
   waitDone,
+  waitModeOf,
+  wakesWatch,
 } from './merge-thread-prs.mjs'
 
 const HEAD = 'd8773a000f58cf40d5cbd88741873ef0711be90c'
@@ -165,6 +168,31 @@ test('ci: every required check must pass', () => {
   assert.equal(evaluateCi([{ __typename: 'StatusContext', context: 'ci/x', state: 'SUCCESS', isRequired: true }], new Set()).ok, true)
 })
 
+test('ci: a pending condition wakes the PR watch only when every unfinished required check runs', () => {
+  const running = { __typename: 'CheckRun', name: 'test', status: 'IN_PROGRESS', conclusion: null, isRequired: true }
+  assert.equal(evaluateCi([running], new Set()).wakesWatch, true)
+  // A required check that did not report can stay missing.
+  assert.equal(evaluateCi([], new Set(['test'])).wakesWatch, false)
+  assert.equal(evaluateCi([running], new Set(['lint'])).wakesWatch, false)
+  // Not pending.
+  assert.equal(evaluateCi([{ ...running, status: 'COMPLETED', conclusion: 'FAILURE' }], new Set()).wakesWatch, undefined)
+})
+
+test('wakesWatch and waitModeOf', () => {
+  const ci = { ok: false, pending: true, wakesWatch: true, detail: 'running' }
+  const codex = { ok: false, pending: true, detail: 'no +1 yet' }
+  const ok = { ok: true, detail: '' }
+  assert.equal(wakesWatch({ codex: ok, ci }), true)
+  assert.equal(wakesWatch({ codex, ci }), true)
+  assert.equal(wakesWatch({ codex, ci: ok }), false)
+  assert.equal(wakesWatch(null), false)
+  const p = (verdict, wakes) => ({ verdict, wakesWatch: wakes })
+  assert.equal(waitModeOf([p('merge'), p('hold')]), null)
+  assert.equal(waitModeOf([p('wait', true), p('hold')]), 'watch')
+  assert.equal(waitModeOf([p('wait', true), p('wait', false)]), 'script')
+  assert.equal(waitModeOf([p('wait', false)]), 'script')
+})
+
 test('conflict: needs a computed, mergeable state', () => {
   assert.equal(evaluateConflict('MERGEABLE', 'CLEAN').ok, true)
   assert.equal(evaluateConflict('MERGEABLE', 'UNSTABLE').ok, true)
@@ -200,9 +228,44 @@ test('verdictOf', () => {
   assert.equal(verdictOf({ ...pr, isDraft: true }, { ...all, ci: wait }).verdict, 'wait')
 })
 
+test('verdictOf: auto_merge when only GitHub conditions are pending', () => {
+  const pr = { state: 'OPEN', merged: false, isDraft: false, baseRefName: 'main', defaultBranch: 'main', autoMergeAllowed: true, autoMergeRequest: null }
+  const ok = { ok: true, detail: '' }
+  const all = { codex: ok, codspeed: ok, ci: ok, conflict: ok }
+  const wait = { ok: false, pending: true, detail: 'running' }
+  assert.equal(verdictOf(pr, { ...all, ci: wait }).verdict, 'auto_merge')
+  assert.equal(verdictOf(pr, { ...all, ci: wait, conflict: wait }).verdict, 'auto_merge')
+  // GitHub does not wait for Codex or CodSpeed.
+  assert.equal(verdictOf(pr, { ...all, ci: wait, codex: wait }).verdict, 'wait')
+  assert.equal(verdictOf(pr, { ...all, ci: wait, codspeed: wait }).verdict, 'wait')
+  // Already enabled, not allowed, a draft, or an upper stack layer.
+  assert.equal(verdictOf({ ...pr, autoMergeRequest: { enabledAt: 'x' } }, { ...all, ci: wait }).verdict, 'wait')
+  assert.equal(verdictOf({ ...pr, autoMergeAllowed: false }, { ...all, ci: wait }).verdict, 'wait')
+  assert.equal(verdictOf({ ...pr, isDraft: true }, { ...all, ci: wait }).verdict, 'wait')
+  assert.equal(verdictOf({ ...pr, baseRefName: 'stack/1' }, { ...all, ci: wait }).verdict, 'wait')
+  // Ready now: merge, not auto-merge.
+  assert.equal(verdictOf(pr, all).verdict, 'merge')
+})
+
+test('shouldDisableAutoMerge', () => {
+  const pr = { state: 'OPEN', merged: false, autoMergeRequest: { enabledAt: 'x' } }
+  const ok = { ok: true, detail: '' }
+  const wait = { ok: false, pending: true, detail: 'running' }
+  const all = { codex: ok, codspeed: ok, ci: wait, conflict: ok }
+  assert.equal(shouldDisableAutoMerge(pr, 'wait', all), false)
+  // A new commit that Codex did not review yet.
+  assert.equal(shouldDisableAutoMerge(pr, 'wait', { ...all, codex: wait }), true)
+  assert.equal(shouldDisableAutoMerge(pr, 'repair', { ...all, ci: { ok: false, detail: 'failed' } }), true)
+  assert.equal(shouldDisableAutoMerge(pr, 'review_codspeed', all), true)
+  assert.equal(shouldDisableAutoMerge({ ...pr, autoMergeRequest: null }, 'wait', { ...all, codex: wait }), false)
+  assert.equal(shouldDisableAutoMerge({ ...pr, merged: true }, 'skip', {}), false)
+})
+
 test('waitDone', () => {
   const p = (verdict) => ({ verdict })
   assert.equal(waitDone([p('wait'), p('hold')]), false)
+  assert.equal(waitDone([p('wait'), p('auto_merge')]), true)
+  assert.equal(waitDone([{ verdict: 'wait', disableAutoMerge: true }]), true)
   assert.equal(waitDone([p('wait'), p('repair')]), true)
   assert.equal(waitDone([p('wait'), p('error')]), true)
   assert.equal(waitDone([p('skip'), p('hold')]), true)

@@ -17,6 +17,7 @@ import {
   parsePullUrl,
   reportOf,
   verdictOf,
+  waitDone,
 } from './merge-thread-prs.mjs'
 
 const HEAD = 'd8773a000f58cf40d5cbd88741873ef0711be90c'
@@ -75,6 +76,18 @@ test('codex: needs a +1 and a clean review of the head commit', () => {
   assert.equal(evaluateCodex(plusOne, states, HEAD).ok, false)
 })
 
+test('codex: a review that is not finished on the head commit is pending', () => {
+  // Codex did not review the head commit yet.
+  assert.equal(evaluateCodex(plusOne, [codexState({ ...clean, commit_sha: OLD })], HEAD).pending, true)
+  assert.equal(evaluateCodex([], [], HEAD).pending, true)
+  assert.equal(evaluateCodex(plusOne, [codexState({ ...clean, status: 'in_progress' })], HEAD).pending, true)
+  // A clean review without the +1 yet.
+  assert.equal(evaluateCodex([], [codexState(clean)], HEAD).pending, true)
+  // Findings on the head commit need a repair.
+  assert.equal(evaluateCodex([], [codexState({ ...clean, has_unresolved_findings: true })], HEAD).pending, undefined)
+  assert.equal(evaluateCodex(plusOne, [], HEAD).pending, undefined)
+})
+
 test('reportOf parses regressions and improvements', () => {
   const report = reportOf(['`❌ 1` regressed benchmark', '`⚡ 1` improved benchmark', REGRESSED, IMPROVED].join('\n'))
   assert.equal(report.regressedCount, 1)
@@ -96,9 +109,11 @@ test('codspeed: the check run decides', () => {
   const analysis = (o) => run({ id: 9, name: 'CodSpeed Performance Analysis', app: { slug: CODSPEED_APP }, ...o })
   assert.equal(evaluateCodspeed(true, [], [analysis({ output: { title: 'No performance changes' } })], HEAD).ok, true)
   assert.equal(evaluateCodspeed(true, [], [analysis({ status: 'in_progress' })], HEAD).ok, false)
+  assert.equal(evaluateCodspeed(true, [], [analysis({ status: 'in_progress' })], HEAD).pending, true)
   const regressed = evaluateCodspeed(true, [], [analysis({ conclusion: 'neutral', output: { title: 'Performance Regression: -3.88%', summary: REGRESSED } })], HEAD)
   assert.equal(regressed.ok, false)
   assert.equal(regressed.review.regressions.length, 1)
+  assert.equal(regressed.pending, undefined)
   // A check run is found even when no workflow mentions CodSpeed.
   assert.equal(evaluateCodspeed(false, [], [analysis({ status: 'queued' })], HEAD).ok, false)
 })
@@ -115,8 +130,9 @@ test('codspeed: a comment on the head commit decides without a check run', () =>
 
 test('codspeed: without a result, passes only when CodSpeed jobs were skipped', () => {
   assert.equal(evaluateCodspeed(true, [], [run(), run({ id: 2, name: 'codspeed', conclusion: 'skipped' })], HEAD).ok, true)
-  assert.equal(evaluateCodspeed(true, [], [run({ status: 'in_progress' })], HEAD).ok, false)
-  assert.equal(evaluateCodspeed(true, [], [], HEAD).ok, false)
+  assert.equal(evaluateCodspeed(true, [], [run({ status: 'in_progress' })], HEAD).pending, true)
+  assert.equal(evaluateCodspeed(true, [], [], HEAD).pending, true)
+  assert.equal(evaluateCodspeed(true, [], [run({ name: 'codspeed', conclusion: 'failure' })], HEAD).pending, undefined)
 })
 
 test('codspeed: an accepted key applies only to the same regressions', () => {
@@ -137,6 +153,10 @@ test('ci: every required check must pass', () => {
   assert.equal(evaluateCi([check('test', 'SUCCESS'), check('lint', 'SKIPPED')], new Set()).ok, true)
   assert.equal(evaluateCi([check('test', 'FAILURE')], new Set()).ok, false)
   assert.equal(evaluateCi([check('test', null, true, 'IN_PROGRESS')], new Set()).ok, false)
+  // Running or missing required checks are pending; a finished failure is not.
+  assert.equal(evaluateCi([check('test', null, true, 'IN_PROGRESS')], new Set()).pending, true)
+  assert.equal(evaluateCi([], new Set(['test'])).pending, true)
+  assert.equal(evaluateCi([check('test', 'FAILURE'), check('lint', null, true, 'QUEUED')], new Set()).pending, undefined)
   // A required check that has not reported fails.
   assert.match(evaluateCi([check('lint', 'SUCCESS', false)], new Set(['test'])).detail, /test \(MISSING\)/)
   // A newer attempt replaces a failed one.
@@ -150,6 +170,8 @@ test('conflict: needs a computed, mergeable state', () => {
   assert.equal(evaluateConflict('MERGEABLE', 'UNSTABLE').ok, true)
   assert.equal(evaluateConflict('CONFLICTING', 'DIRTY').ok, false)
   assert.equal(evaluateConflict('UNKNOWN', 'UNKNOWN').ok, false)
+  assert.equal(evaluateConflict('UNKNOWN', 'UNKNOWN').pending, true)
+  assert.equal(evaluateConflict('CONFLICTING', 'DIRTY').pending, undefined)
 })
 
 test('verdictOf', () => {
@@ -165,7 +187,25 @@ test('verdictOf', () => {
   const review = { ok: false, detail: 'regressed', review: {} }
   assert.equal(verdictOf(pr, { ...all, codspeed: review }).verdict, 'review_codspeed')
   assert.equal(verdictOf(pr, { ...all, codspeed: review, conflict: { ok: false, detail: 'x' } }).verdict, 'repair')
-  assert.equal(verdictOf(pr, { ...all, codspeed: { ok: false, detail: 'pending' } }).verdict, 'repair')
+  assert.equal(verdictOf(pr, { ...all, codspeed: { ok: false, detail: 'failed' } }).verdict, 'repair')
+  const wait = { ok: false, pending: true, detail: 'running' }
+  assert.equal(verdictOf(pr, { ...all, ci: wait }).verdict, 'wait')
+  assert.equal(verdictOf(pr, { ...all, ci: wait, codex: wait }).reasons.length, 2)
+  // A failure that is not pending is repaired now.
+  const mixed = verdictOf(pr, { ...all, ci: wait, codex: { ok: false, detail: 'findings' } })
+  assert.deepEqual(mixed, { verdict: 'repair', reasons: ['codex: findings'] })
+  // The CodSpeed review waits for the other conditions.
+  assert.equal(verdictOf(pr, { ...all, codspeed: review, ci: wait }).verdict, 'wait')
+  // A draft waits for its checks before it is held.
+  assert.equal(verdictOf({ ...pr, isDraft: true }, { ...all, ci: wait }).verdict, 'wait')
+})
+
+test('waitDone', () => {
+  const p = (verdict) => ({ verdict })
+  assert.equal(waitDone([p('wait'), p('hold')]), false)
+  assert.equal(waitDone([p('wait'), p('repair')]), true)
+  assert.equal(waitDone([p('wait'), p('error')]), true)
+  assert.equal(waitDone([p('skip'), p('hold')]), true)
 })
 
 test('parseArgs', () => {
@@ -177,6 +217,13 @@ test('parseArgs', () => {
   assert.throws(() => parseArgs(['check']))
   assert.throws(() => parseArgs(['check', '--accept-codspeed', 'xyz', 'https://github.com/o/r/pull/1']))
   assert.throws(() => parseArgs(['check', '12']))
+  assert.deepEqual([args.command, args.timeout, args.interval], ['check', 540, 30])
+  const wait = parseArgs(['wait', '--timeout', '60', '--interval=10', 'https://github.com/o/r/pull/1'])
+  assert.deepEqual([wait.command, wait.timeout, wait.interval], ['wait', 60, 10])
+  assert.throws(() => parseArgs(['wait', '--interval', '1', 'https://github.com/o/r/pull/1']))
+  assert.throws(() => parseArgs(['wait', '--timeout', 'x', 'https://github.com/o/r/pull/1']))
+  // check takes no wait options.
+  assert.throws(() => parseArgs(['check', '--timeout', '60', 'https://github.com/o/r/pull/1']))
 })
 
 test('the CLI rejects wrong arguments with exit code 2', () => {

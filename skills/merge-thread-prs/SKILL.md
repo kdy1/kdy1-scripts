@@ -1,14 +1,16 @@
 ---
 name: merge-thread-prs
-description: "For each open pull request that is linked to the current thread, merge it when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict. Otherwise invoke $repair-pr on it. Use only when a human explicitly invokes $merge-thread-prs or /merge-thread-prs."
+description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs or /merge-thread-prs."
 argument-hint: "[dry run]"
 disable-model-invocation: true
 ---
 
 # Merge Thread PRs
 
-Merge the good pull requests of the current thread, and invoke `$repair-pr`
-for each of the others. Do this one time, and report the results.
+Merge the good pull requests of the current thread, invoke `$repair-pr` for
+each of the others, and wait for the bots and checks. Repeat this until every
+pull request of the thread is merged, or cannot make progress. Then report
+the results.
 
 ## Authorization
 
@@ -18,14 +20,16 @@ authorizes these actions on the pull requests of the thread, and no others:
 
 - Merge each pull request that the [check](#check-the-pull-requests) marks as
   `merge`, through `$merge-pr`.
-- Invoke `$repair-pr` on each pull request that the check marks as `repair`.
+- Invoke `$repair-pr` on each pull request that the check marks as `repair`,
+  in each round of the [loop](#loop).
 
 Do not ask for a confirmation again. When the human asks for a dry run, or
-only for a list, run the check and report. Do not merge or repair.
+only for a list, run the check one time and report. Do not merge, repair, or
+wait.
 
-This is a one-time run. Do not wait for checks, reviews, or bots, do not
-poll, and do not schedule a later run. A pull request that is not ready now
-gets `$repair-pr` or is reported, and the next run can handle it.
+Run the loop in this conversation. Wait only with the `wait` command of the
+script. Do not schedule a later run, start a background agent, or create an
+automation.
 
 ## Find the pull requests of the thread
 
@@ -35,9 +39,9 @@ gets `$repair-pr` or is reported, and the next run can handle it.
   created or linked. If there are none, ask the human for the pull request
   URLs.
 
-Do not add other pull requests, for example other pull requests of the same
-author or the same repository. If the thread has no pull request, report
-that and stop.
+Find the targets one time, at the start. Do not add other pull requests, for
+example other pull requests of the same author or the same repository. If
+the thread has no pull request, report that and stop.
 
 ## Check the pull requests
 
@@ -51,23 +55,27 @@ node <SKILL_DIR>/scripts/merge-thread-prs.mjs check <PR_URL>...
 The script only reads. It checks these conditions on the head commit of each
 open pull request:
 
+A condition that fails only because a bot or a check has not finished on the
+head commit has `pending: true`. Waiting can make it pass.
+
 - **codex**: `chatgpt-codex-connector[bot]` put a +1 reaction on the pull
   request, and its review state says that Codex completed the review of the
   head commit with no unresolved findings. A +1 for an older commit does not
-  count.
+  count. It is pending when Codex did not complete a review of the head
+  commit yet, or did not put the +1 yet after a review without findings.
 - **codspeed**: When the repository has CodSpeed (a workflow mentions
   CodSpeed, or CodSpeed reported on the head commit), the CodSpeed result
   shows no regressed benchmark, or the agent accepted the regressions (see
   [Review the CodSpeed regressions](#review-the-codspeed-regressions)). A
-  running analysis fails. When CodSpeed did not run because its jobs were
+  running analysis is pending. When CodSpeed did not run because its jobs were
   skipped, the condition passes. When the repository has no CodSpeed, the
   condition passes.
 - **ci**: Every check that the base branch requires (branch protection or
   rulesets) completed with success, neutral, or skipped. A required check
-  that is running or did not report fails. Checks that are not required are
-  ignored.
+  that is running or did not report fails. It is pending when no required
+  check completed with a failure. Checks that are not required are ignored.
 - **conflict**: GitHub reports no merge conflict. When GitHub did not compute
-  the merge state after a few tries, the condition fails.
+  the merge state after a few tries, the condition is pending.
 
 The script prints one JSON object. `byVerdict` groups the URLs by verdict.
 Each item of `pullRequests` has `verdict`, `reasons`, `headSha`, and `checks`
@@ -77,7 +85,8 @@ with `ok` and `detail` for each condition:
 | --- | --- | --- |
 | `merge` | All conditions pass, and the pull request is ready and targets the default branch. | [Merge](#merge) |
 | `review_codspeed` | Only the codspeed condition fails, and CodSpeed lists every regressed benchmark. | [Review the CodSpeed regressions](#review-the-codspeed-regressions) |
-| `repair` | At least one condition fails. | [Repair](#repair) |
+| `repair` | At least one condition fails, and is not pending. `reasons` lists only those conditions. | [Repair](#repair) |
+| `wait` | Every failing condition is pending, or the CodSpeed review waits for pending conditions. | [Wait](#wait) |
 | `hold` | All conditions pass, but the pull request is a draft, or its base is not the default branch (an upper stack layer). | Report |
 | `skip` | The pull request is merged or closed. | Report |
 | `error` | A query for this pull request failed. | Report the error |
@@ -86,6 +95,50 @@ Exit code 0 means that every pull request was evaluated. Exit code 1 means
 that at least one pull request has the `error` verdict. Exit code 2 means
 that the arguments are wrong. Do not decide a verdict in another way, and do
 not merge a pull request that the script did not mark as `merge`.
+
+## Loop
+
+Keep a list of the active targets: at the start, all targets. Do one round
+after the other, until no target is active:
+
+1. Run the check on the active targets. Add one `--accept-codspeed` option
+   for each key that you accepted in this run. A key matches only the same
+   head commit and regressions, so an old key does no harm. After a wait, use
+   the output of the `wait` command as this check.
+2. Remove each target with the verdict `skip` (merged or closed) from the
+   active targets.
+3. Do the [CodSpeed review](#review-the-codspeed-regressions), the
+   [merges](#merge), and the [repairs](#repair) for the verdicts of this
+   round, in this order.
+4. If this round merged or repaired no pull request, and an active target has
+   the verdict `wait`, [wait](#wait).
+
+Stop a target (remove it from the active targets, and report it as stopped
+with the reason) when it cannot make progress:
+
+- **draft**: it has the verdict `hold` because it is a draft.
+- **base**: it has the verdict `hold` because its base is not the default
+  branch, and in two rounds one after the other, its base branch was not the
+  head branch of an active target. While a lower stack layer is active, the
+  upper layer stays active. GitHub changes the base of the upper layer when
+  the lower layer is merged and its branch is deleted.
+- **repair without progress**: `$repair-pr` made no new commit (the head
+  commit did not change), and the next check gives the verdict `repair` with
+  the same reasons.
+- **too many repairs**: it needs `$repair-pr` again after 10 invocations on
+  it in this run.
+- **merge failure**: `$merge-pr` did not merge it in two rounds, at the same
+  head commit, while its verdict was `merge`.
+- **error**: it has the verdict `error` in two rounds one after the other.
+- **wait timeout**: it had the verdict `wait`, at the same head commit, for a
+  total of 60 minutes of `wait` commands (add the `waitedSeconds` of the
+  outputs).
+- **other repository**: it needs `$repair-pr`, but the current checkout
+  belongs to another repository.
+
+Do not stop a target for other reasons. A new commit from `$repair-pr`
+starts a new attempt: count the wait time and the merge failures again from
+zero for the new head commit.
 
 ## Review the CodSpeed regressions
 
@@ -118,12 +171,12 @@ option for each pull request whose regressions you accepted:
 node <SKILL_DIR>/scripts/merge-thread-prs.mjs check --accept-codspeed <key> <PR_URL>...
 ```
 
-Use only the `key` of `codspeedReview` from this run. The key changes when the
-head commit or the regressed benchmarks change. If `codspeedReview.accepted`
-is false or the key is in `unmatchedAcceptKeys`, the pull request changed:
-use its new verdict. Use the verdicts of this second check. A pull request
-whose regressions you did not accept has the verdict `review_codspeed`:
-treat it as `repair`.
+Use only the `key` of `codspeedReview` from this round. The key changes when
+the head commit or the regressed benchmarks change. If
+`codspeedReview.accepted` is false or the key is in `unmatchedAcceptKeys`,
+the pull request changed: use its new verdict. Use the verdicts of this
+second check for the rest of the round. A pull request whose regressions you
+did not accept has the verdict `review_codspeed`: treat it as `repair`.
 
 ## Merge
 
@@ -140,15 +193,14 @@ tool with `merge-pr`) as a handoff with these constraints:
 Follow the instructions of `$merge-pr` for the merge and its verification.
 Do not merge in another way. Do not use `--admin` or auto-merge.
 
-If `$merge-pr` does not report `merged` for a pull request, run the check
-again on that pull request only. If its verdict is now `repair`, for example
-because an earlier merge in this run made a conflict, add it to the
-pull requests to repair. Otherwise, report the error from `$merge-pr`.
+If `$merge-pr` does not report `merged` for a pull request, record the error.
+The next round checks that pull request again. For example, an earlier merge
+in this round can make a conflict, and the next check gives `repair`.
 
 ## Repair
 
-After all merges, invoke `$repair-pr` once for each pull request with the
-verdict `repair`, one at a time:
+After the merges of the round, invoke `$repair-pr` once for each pull request
+with the verdict `repair`, one at a time:
 
 - In Claude Code, use the `Skill` tool with the skill `repair-pr` and the
   pull request URL as `args`.
@@ -156,31 +208,51 @@ verdict `repair`, one at a time:
 
 Follow the instructions of `$repair-pr` completely for each invocation, and
 finish one invocation before you start the next. `$repair-pr` decides what to
-repair and what to report. Do not repair a pull request in another way, and
-do not merge a pull request after its repair in this run. The next run checks
-the new head commit.
+repair and what to report. Do not repair a pull request in another way.
+Record the head commit before and after each invocation. Do not merge a
+pull request in the round of its repair. The next round checks the new head
+commit, and usually waits for the bots and checks on it.
 
-Before the first invocation, record the current branch (or the commit for a
-detached HEAD) of the checkout. `$repair-pr` checks out each pull request
-branch. After the last invocation, when the working tree is clean, switch back
-to the recorded branch or commit.
+Before the first invocation of the run, record the current branch (or the
+commit for a detached HEAD) of the checkout. `$repair-pr` checks out each
+pull request branch. When the loop ends, and the working tree is clean,
+switch back to the recorded branch or commit.
 
 `$repair-pr` needs a checkout of the pull request's repository. If the
 current checkout belongs to another repository, do not invoke it for that
-pull request. Report the pull request as not repaired, with the reason.
+pull request, and stop the target.
+
+## Wait
+
+Run the `wait` command with all active targets and the accepted keys:
+
+```sh
+node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait [--accept-codspeed <key>]... <PR_URL>...
+```
+
+The command checks the targets again every 30 seconds. It returns when no
+target has the verdict `wait`, when a target gets the verdict `merge`,
+`review_codspeed`, `repair`, or `error`, or after 540 seconds. Its output is
+the output of `check`, with `waitedSeconds` and `timedOut`. Give the shell
+command a timeout that is longer than 540 seconds, for example 600 seconds.
+In an agent with a shorter command timeout, give a smaller `--timeout
+<seconds>`. Then start the next round. Do not wait in another way, for
+example with `sleep`.
 
 ## Report
 
-Write the report in the language of the human's request. For each pull
+Report when the loop ends. Do not report each round. Write the report in the
+language of the human's request. Give the number of rounds, and for each pull
 request, give the linked URL and title, and:
 
-- **Merged**: the merge commit. For accepted CodSpeed regressions, give the
-  regressed benchmarks and the reason that you accepted them.
-- **Not merged**: the error from `$merge-pr`.
-- **Repaired**: the verdict reasons, and the result of `$repair-pr`: the
-  repaired problems and commits, the resolved threads, the final head SHA, and
-  what it did not repair.
-- **Held**, **skipped**, or **error**: the reason.
+- **Merged**: the merge commit, and the number of `$repair-pr` invocations
+  before the merge. For accepted CodSpeed regressions, give the regressed
+  benchmarks and the reason that you accepted them.
+- **Closed**: the pull request was closed, not merged.
+- **Stopped**: the stop reason from the [loop](#loop), the last verdict
+  reasons, the last error from `$merge-pr` if any, the final head SHA, and a
+  summary of the `$repair-pr` results: the repaired problems and commits, the
+  resolved threads, and what it did not repair.
 
 For a dry run, list each pull request with its verdict and reasons in place
 of the results.

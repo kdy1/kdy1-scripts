@@ -641,7 +641,7 @@ test('preflight distinguishes an independent dependent PR from a missing stack l
   assert.match(f.run('preflight').stdout, /relationship missing/);
 });
 
-function rebaseFixture(t, stacked = false) {
+function conflictFixture(t, stacked = false) {
   const f = fixture(t);
   const original = f.commit('target change');
   f.git('checkout', '-b', 'main', f.start);
@@ -662,11 +662,35 @@ function rebaseFixture(t, stacked = false) {
     writeFileSync(ownership, JSON.stringify({ ...lock, snapshotPath }));
     f.ok('session', 'init', '--file', f.session, '--pr', '1', '--stack-file', ownership);
   } else f.init();
-  const conflict = spawnSync('git', ['rebase', '--onto', main, f.start], { cwd: f.repo });
+  return { f, original, main, layer };
+}
+
+function resolveConflict(f, args) {
+  const conflict = spawnSync('git', args, { cwd: f.repo });
   assert.equal(conflict.status, 1);
   assert.equal(f.git('diff', '--name-only', '--diff-filter=U'), 'file.txt');
   writeFileSync(join(f.repo, 'file.txt'), 'conflicting base change\ntarget change\n');
   f.git('add', 'file.txt');
+}
+
+test('a conflict merge preserves both parents and publishes a separate fix without force', t => {
+  const { f, original, main } = conflictFixture(t);
+  resolveConflict(f, ['merge', main]);
+  f.git('commit', '-m', 'Merge main into fix');
+  const merge = f.git('rev-parse', 'HEAD');
+  assert.equal(f.git('show', '-s', '--format=%P', merge), original + ' ' + main);
+  assert.equal(f.record({ problem: { id: 'merge', kind: 'merge', commit: merge,
+    evidence: 'Both edits retained in file.txt', threads: [], validation: [f.validation(merge)] } }).status, 0);
+  const final = f.repair();
+  assert.equal(f.ok('session', 'verify', '--file', f.session).commits, 2);
+  assert.equal(f.ok('publish', '--session', f.session).state, 'verified');
+  assert.deepEqual(f.read().pushArgs.filter(a => a.includes('force')), []);
+  assert.equal(f.read().remote, final);
+});
+
+function rebaseFixture(t, stacked = false) {
+  const { f, original, main, layer } = conflictFixture(t, stacked);
+  resolveConflict(f, ['rebase', '--onto', main, f.start]);
   f.git('-c', 'core.editor=true', 'rebase', '--continue');
   const tip = f.git('rev-parse', 'HEAD');
   const rebase = { oldBoundary: f.start, onto: main, headSha: tip,

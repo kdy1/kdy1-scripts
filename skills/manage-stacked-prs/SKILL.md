@@ -35,9 +35,9 @@ The lowest changed layer anchors the cascade. Its unchanged parent and unrelated
 - If evidence confirms a lower-layer defect blocks this task, record the causal evidence and add that PR to code-change scope. Fix the cause minimally in its own layer; do not duplicate the fix in the target. Do not request confirmation again solely because the necessary fix is lower in the stack. Explicit human scope restrictions still apply. Propagate the fix through intervening layers before continuing target work; anchor the final cascade at the lowest layer actually changed.
 - Do not improve upper-layer features during replay. Resolve conflicts when contracts, tests, and intended changes establish the result. If a new product decision is required, pause and report the conflict, affected PR, and missing decision.
 
-## Rebase a conflicting target
+## Resolve conflicts on the target
 
-For a conflict or an explicit rebase request, rebase the target on its fetched immediate base before other repairs. Use the [repair session procedure](../repair-pr/references/repair-session.md#rebase-the-target) during a repair. For the first open layer, fetch the actual base branch even when the PR metadata still shows an older base commit. Use the verified inherited boundary for an upper layer. Retain the original remote head for each lease.
+Follow the user's choice of merge or rebase. Otherwise, choose based on repository rules and branch history. Use the target's fetched immediate base, even if the PR metadata shows an older commit. For an upper layer, use its parent branch. Follow the [repair session procedure](../repair-pr/references/repair-session.md#integrate-the-immediate-base) during a repair. Keep the original boundaries for restacking and the original remote heads for any leases.
 
 ## Restack before finishing
 

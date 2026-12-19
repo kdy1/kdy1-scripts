@@ -279,11 +279,10 @@ Give each subagent this brief:
 - Use an isolated linked worktree for each repair. If a registered stack
   already has a dedicated, clean, idle worktree with its gh-stack catalog,
   use it under the stack lock. Never take a branch from another worker.
-- For a merge conflict, rebase the PR onto its fetched immediate base
-  through `$repair-pr`. Replay its affected stack layers from their saved
-  boundaries. Leave verified external dependents outside the repair.
-  Report the old and new heads so the next round checks the rewritten tips.
-- Do not merge, approve, or post comments other than the ones that
+- Pass the user's merge or rebase instructions to `$repair-pr`. For a
+  conflict, it can merge the immediate base into the branch or rebase
+  the branch onto that base. Leave verified external dependents alone.
+- Do not merge or approve the pull request. Post only comments that
   `$repair-pr` permits.
 - Report the head commit before and after, the repaired problems and
   commits, the thread outcomes, and what was not repaired.

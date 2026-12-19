@@ -11,6 +11,8 @@ node "<helper>" session init --file <absolute-session-path> --pr <number-or-url>
 
 `--pr` defaults to the current branch's PR. Preflight is read-only: it neither fetches, checks out, acquires ownership, nor registers a stack. It returns canonical PR identity (host/owner/repository case is normalized), SHA, branch, base/push remotes, Git operations, worktrees, registry membership, GitHub relationships, available gh-stack state, and `blockers`. A successful registry lookup with no membership is insufficient to classify a PR as ordinary. Nondefault bases, related open PRs, or catalog membership require stack reconciliation. Missing gh-stack is acceptable for a verified ordinary PR; errors from an installed gh-stack normally remain blockers. Ambiguous remotes require deliberate configuration, not an assumed `origin`.
 
+For a registered branch with a verified upper layer, preflight can report other open PRs based on that branch as `externalDependents`. The local catalog must identify the registered pair and GitHub must put both in the same native stack. Each sibling must match the open PR inventory and have a different native stack ID or explicit null membership. Missing parents, unverified identities, missing native layers and uncertain membership still block. The external PRs stay outside the token and publication inventory.
+
 gh-stack keeps its catalog per worktree. If its specific error says the checked-out PR head branch is not part of a stack, preflight can report `catalogStatus: "absent-in-worktree"` only after complete open-PR relationship reads find no related layers, the PR targets the repository default branch, any registered stack has exactly one layer, and a fresh authenticated native-stack read returns explicit `stack: null` at the same PR URL/head/base identity. Authentication errors, missing/unsupported fields, changed identities, native stack membership and other CLI failures still block. A registered singleton keeps stack mode, its common-directory owner/token and its original session snapshot; this fallback never creates a catalog, releases ownership or treats a multi-layer stack as ordinary.
 
 Read repository instructions separately. For an explicit PR, the sole checkout-required blocker can be handled after ownership checks; rerun preflight after checkout. Other blockers require reconciliation. A linked worktree holding the head branch cannot be stolen. Initialization requires a clean matching branch and a local tip equal to the PR remote head; pre-existing ahead commits require reconciliation.
@@ -36,6 +38,36 @@ node "<helper>" session init --file <session> --pr <url> --stack-file <ownership
 
 The existing task snapshot needs a `layers` array in bottom-to-top registry order. Each layer has `pr` (exact URL), `headRepository` (`host/owner/repo`), `branch`, `headSha` (full pre-change commit SHA), `baseBranch`, and, for every child, `inheritedBoundary` (verified old inherited parent SHA). Keep other snapshot fields required by `manage-stacked-prs`. Initialization checks membership, held ownership, local ancestry, and authenticated remote identities/heads/bases. It cannot decide whether an inherited boundary reflects the intended layer contract; the stack workflow must establish that fact.
 
+## Rebase the target
+
+Initialize the session on the exact remote PR head. Save the original head and each inherited boundary before moving any ref. For a conflict or an explicit rebase request, fetch the immediate base with the verified remote and branch names from preflight.
+
+```sh
+git fetch --no-tags "$baseRemote" "+refs/heads/$baseBranch:refs/remotes/$baseRemote/$baseBranch"
+onto=$(git rev-parse --verify "refs/remotes/$baseRemote/$baseBranch")
+git rebase --no-update-refs --reapply-cherry-picks --empty=keep --onto "$onto" "$oldBoundary"
+```
+
+For an ordinary PR, use the unique merge base of the original tip and the fetched base as `oldBoundary`. For a stack, use the target's verified `inheritedBoundary` from the original snapshot. Check stale catalog entries against Git ancestry. For the first open layer on trunk, use the actual fork point if the old catalog boundary predates an earlier rebase. If the target already contains the base, check for a stale conflict report before rewriting it.
+
+The command above assumes a linear range. Inspect merge commits first. Preserve intentional topology with `--rebase-merges`. When an earlier merge imported an old parent, identify the layer's own commits and preserve any resolution changes from the merge. Do not duplicate inherited changes or silently drop a merge resolution. Reconcile uncertain boundaries before replay.
+
+Resolve each conflict, stage the intended paths and run `git rebase --continue`. Compare `git range-diff "$oldBoundary..$oldHead" "$onto..HEAD"` and the net changes against each parent. Verify the original intent, run focused tests and record one input with `session record` before adding repair commits.
+
+```json
+{
+  "rebase": {
+    "oldBoundary": "<original inherited SHA>",
+    "onto": "<fetched immediate base SHA>",
+    "headSha": "<tip after replay>",
+    "evidence": "<range comparison and conflict resolution>",
+    "validation": [{"command":"<test>","revision":"<tip after replay>","result":"passed"}]
+  }
+}
+```
+
+The helper verifies the fetched ref, ancestry, original boundary and ordered commit authors and subjects. It cannot verify patch intent. Keep the original session head for the lease. The replayed tip starts the inventory of subsequent repair commits. For stack publication, use `onto` as `targetBoundary` and keep the snapshot unchanged. If the base or remote head moves, reconcile the new history before another attempt. Never refresh a lease to override a rejected push.
+
 ## Record each problem and validation
 
 ```sh
@@ -43,7 +75,7 @@ node "<helper>" session record --file <session> --input <record-json>
 node "<helper>" session verify --file <session>
 ```
 
-Each input contains exactly one of `problem`, `validation`, `stackPublication`, or `reassessment`. A changing problem has exactly one commit. Record it immediately after committing, before starting another repair. Duplicate reports share one problem and commit; independent problems cannot share commits or thread IDs. The agent decides root-cause identity, correctness, and validation sufficiency.
+Each input contains exactly one of `rebase`, `problem`, `validation`, `stackPublication`, or `reassessment`. A changing problem has exactly one commit. Record it immediately after committing, before starting another repair. Duplicate reports share one problem and commit; independent problems cannot share commits or thread IDs. The agent decides root-cause identity, correctness, and validation sufficiency.
 
 ```json
 {
@@ -147,7 +179,7 @@ node "<helper>" publish --session <session>
 node "<helper>" finish-threads --session <session>
 ```
 
-For ordinary PRs, publication requires clean Git state, unchanged identity/remotes, recorded commits, and final validation records at the current head. Failed and skipped checks remain recorded and do not prevent publication. It performs one explicit normal target-branch push, disables automatic tag/submodule publication, and checks the actual destination and final GitHub head. No changes means `noop`, without an empty commit or push. Completed publication is reused only if the current local/remote heads still match. Thread finishing can verify a no-op directly when no push is necessary.
+For ordinary PRs, publication requires clean Git state, unchanged identity/remotes, recorded commits, and final validation records at the current head. Failed and skipped checks remain recorded and do not prevent publication. It normally pushes once by fast-forward. For a recorded rebase it checks the remote base and uses `--force-with-lease=refs/heads/<branch>:<original-head-sha>`. Both modes disable tag and submodule publication and check the actual destination and final GitHub head. No changes means `noop`, without an empty commit or push. Completed publication is reused only if the current local/remote heads still match. Thread finishing can verify a no-op directly when no push is necessary.
 
 Finishing validates all selected thread IDs against the current PR and eligible finding author before any write. It reads the permission of each maintainer author again; a thread whose only eligible authors lost write access, or whose permission GitHub did not report, blocks every write, and the error names the author. A `fixed` thread that became outdated proceeds when its problem's repair commit (or replayed mapping) changed the thread's file, since the fix itself usually outdates the hunk; the outcome records `outdated: "repair-changed-path"`. Any other outdated thread blocks every write, and the error lists all of them. Reassess each one at the current head, then record:
 

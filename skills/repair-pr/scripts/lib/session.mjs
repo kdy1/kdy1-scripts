@@ -57,12 +57,37 @@ export function initSession(file, pr, stackFile) {
     mode: check.mode, stack, problems: [], finalValidation: [], validationHistory: [], publication: null, threadOutcomes: {}, createdAt: new Date().toISOString() };
   saveSession(file, s); return s;
 }
+// Replaying the layer changes its commit IDs. Keep the original remote tip
+// for the lease and count subsequent repair commits from the replayed tip.
+function recordRebase(s, value) {
+  assert(!s.rebase && !s.problems.length && !s.stackPublication && !s.finalValidation.length,
+    'Record the rebase once, before recording other repairs');
+  const old = sha(value.oldBoundary), onto = sha(value.onto), tip = sha(value.headSha);
+  assert(head() === tip && tip !== s.startSha && !git('status', '--porcelain'), 'Expected a clean rebased head');
+  assert(typeof value.evidence === 'string' && value.evidence.trim(), 'Missing rebase evidence');
+  validations(value.validation, tip);
+  const baseRef = `refs/remotes/${s.baseRemote}/${s.pr.baseBranch}`;
+  assert(git('rev-parse', '--verify', baseRef) === onto, 'Rebase does not use the fetched PR base');
+  const layer = s.stack?.initialLayers.find(l => l.pr === s.pr.url);
+  const boundary = layer?.inheritedBoundary ?? git('merge-base', '--all', s.startSha, onto);
+  assert(old === boundary && old !== onto, 'Rebase boundary differs from the original layer');
+  ancestor(old, s.startSha);
+  ancestor(onto, tip);
+  // Conflict resolutions can change the patch. Preserve author, subject and
+  // order, and require a range-diff review before recording the result.
+  const series = (base, end) => git('log', '--reverse', '--format=%an%x00%ae%x00%s', `${base}..${end}`);
+  const before = series(old, s.startSha);
+  assert(before && before === series(onto, tip), 'Rebase dropped, added or changed layer commits');
+  s.rebase = value;
+}
+
 export function verifySession(s, final = false) {
   assert(Array.isArray(s.problems) && Array.isArray(s.finalValidation) && s.threadOutcomes && ['ordinary', 'stack'].includes(s.mode), 'Invalid session structure');
   sha(s.startSha);
   const branch = git('symbolic-ref', '--short', 'HEAD');
   assert(branch === s.branch, `Current branch ${branch} differs from session branch ${s.branch}; switch to it first`);
   const current = head(), ids = new Set(), commits = new Set(), threads = new Set();
+  const repairStart = s.rebase?.headSha ?? s.startSha;
   const replay = s.stackPublication?.repairCommits ?? [];
   assert(Array.isArray(replay), 'Invalid replay mapping');
   assert(new Set(replay.map(x => x.problemId)).size === replay.length, 'Duplicate replay mapping');
@@ -86,12 +111,12 @@ export function verifySession(s, final = false) {
     if (p.commit) {
       const mapped = replay.find(x => x.problemId === p.id)?.commit ?? p.commit;
       sha(mapped); ancestor(mapped, current);
-      if (!s.stackPublication) ancestor(s.startSha, mapped, `Repair ${mapped} does not descend from session start ${s.startSha}; commit repairs on the original head and record replayed SHAs through stackPublication`);
+      if (!s.stackPublication) ancestor(repairStart, mapped, `Repair ${mapped} does not descend from session start ${repairStart}; commit repairs on the original head and record replayed SHAs through stackPublication`);
     }
   }
   if (s.mode === 'ordinary' || !s.stackPublication) {
-    ancestor(s.startSha, current);
-    const actual = git('rev-list', '--first-parent', `${s.startSha}..${current}`).split('\n').filter(Boolean);
+    ancestor(repairStart, current);
+    const actual = git('rev-list', '--first-parent', `${repairStart}..${current}`).split('\n').filter(Boolean);
     assert(actual.length === commits.size && actual.every(c => commits.has(c)), 'Unrecorded or missing repair commits');
   } else {
     // Restacking can replace target history. Compare both versions with the saved
@@ -100,8 +125,9 @@ export function verifySession(s, final = false) {
     const layer = s.stack.initialLayers.find(l => l.pr === s.pr.url);
     const boundary = sha(s.stackPublication.targetBoundary);
     ancestor(boundary, current);
-    const original = layer.inheritedBoundary ?? s.stackPublication.targetBoundary;
-    const ownCount = git('rev-list', '--first-parent', `${original}..${s.startSha}`).split('\n').filter(Boolean).length;
+    const original = s.rebase?.onto ?? layer.inheritedBoundary ?? s.stackPublication.targetBoundary;
+    if (s.rebase && boundary === original) ancestor(repairStart, current);
+    const ownCount = git('rev-list', '--first-parent', `${original}..${repairStart}`).split('\n').filter(Boolean).length;
     const actual = git('rev-list', '--first-parent', `${boundary}..${current}`).split('\n').filter(Boolean);
     assert(actual.length === ownCount + commits.size, 'Restack dropped or added target commits; reconcile ranges');
     for (const p of s.problems.filter(p => p.commit)) {
@@ -117,17 +143,18 @@ export function verifySession(s, final = false) {
 }
 export function recordSession(file, input) {
   const s = loadSession(file);
-  assert(Object.keys(input).length === 1, 'Record exactly one problem, validation, stackPublication, or reassessment');
+  assert(Object.keys(input).length === 1, 'Record exactly one rebase, problem, validation, stackPublication, or reassessment');
   if (input.reassessment) return recordReassessment(file, s, input.reassessment);
   assert(!s.publication && !Object.keys(s.threadOutcomes).length, 'Reconcile pending publication/thread writes before changing records');
-  if (input.problem) { s.problems.push(input.problem); s.finalValidation = []; }
+  if (input.rebase) recordRebase(s, input.rebase);
+  else if (input.problem) { s.problems.push(input.problem); s.finalValidation = []; }
   else if (input.validation) {
     s.validationHistory ??= []; s.validationHistory.push(input.validation);
     s.finalValidation = s.finalValidation.filter(v => v.command !== input.validation.command);
     s.finalValidation.push(input.validation);
   }
   else if (input.stackPublication) { assert(s.mode === 'stack', 'Stack results require a stack session'); s.stackPublication = input.stackPublication; s.finalValidation = []; }
-  else throw new Error('Expected problem, validation, stackPublication, or reassessment');
+  else throw new Error('Expected rebase, problem, validation, stackPublication, or reassessment');
   // Recording one problem must not demand that later unrecorded repairs already
   // have entries, but all recorded data is validated before accepting it.
   verifySession(s);

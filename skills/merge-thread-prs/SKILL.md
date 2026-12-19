@@ -276,9 +276,13 @@ Give each subagent this brief:
   skill `repair-pr` and the pull request URL as `args`), and follow its
   instructions completely.
 - The invocation comes from `$merge-thread-prs`, which the human invoked.
-- Work in a new linked worktree of the repository for that pull request, not
-  in the checkout of this conversation, so that the repairs do not change
-  each other's files.
+- Use an isolated linked worktree for each repair. If a registered stack
+  already has a dedicated, clean, idle worktree with its gh-stack catalog,
+  use it under the stack lock. Never take a branch from another worker.
+- For a merge conflict, rebase the PR onto its fetched immediate base
+  through `$repair-pr`. Replay its affected stack layers from their saved
+  boundaries. Leave verified external dependents outside the repair.
+  Report the old and new heads so the next round checks the rewritten tips.
 - Do not merge, approve, or post comments other than the ones that
   `$repair-pr` permits.
 - Report the head commit before and after, the repaired problems and

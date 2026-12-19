@@ -25,13 +25,18 @@ export function publish(file) {
   if (target === s.startSha) {
     s.publication = { state: 'noop', targetSha: target, expectedRemoteSha: remote }; saveSession(file, s); return s.publication;
   }
-  ancestor(remote, target);
-  // Check the actual push destination as well as GitHub before a normal push.
+  const options = [];
+  if (s.rebase) {
+    const base = `refs/heads/${s.pr.baseBranch}`;
+    assert(git('ls-remote', '--heads', s.baseRemote, base) === `${s.rebase.onto}\t${base}`, 'PR base changed after rebase');
+    options.push(`--force-with-lease=refs/heads/${s.branch}:${s.startSha}`);
+  } else ancestor(remote, target);
+  // Check the actual push destination as well as GitHub before publication.
   const refs = run('git', ['ls-remote', '--heads', git('remote', 'get-url', '--push', s.pushRemote), `refs/heads/${s.branch}`]).stdout.trim().split(/\s+/);
   assert(refs[0] === remote && refs[1] === `refs/heads/${s.branch}`, 'Push destination does not match expected remote head');
   s.publication = { state: 'attempting', targetSha: target, expectedRemoteSha: remote, attemptedAt: new Date().toISOString() };
   saveSession(file, s);
-  const r = run('git', ['-c', 'push.followTags=false', 'push', '--no-follow-tags', '--recurse-submodules=no', s.pushRemote, `${target}:refs/heads/${s.branch}`], true);
+  const r = run('git', ['-c', 'push.followTags=false', 'push', '--no-follow-tags', '--recurse-submodules=no', ...options, s.pushRemote, `${target}:refs/heads/${s.branch}`], true);
   s.publication.exitCode = r.status;
   s.publication.error = r.status === 0 ? null : r.stderr.trim() || r.signal || `Push exit ${r.status}`;
   try {

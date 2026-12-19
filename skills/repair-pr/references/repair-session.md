@@ -38,6 +38,36 @@ node "<helper>" session init --file <session> --pr <url> --stack-file <ownership
 
 The existing task snapshot needs a `layers` array in bottom-to-top registry order. Each layer has `pr` (exact URL), `headRepository` (`host/owner/repo`), `branch`, `headSha` (full pre-change commit SHA), `baseBranch`, and, for every child, `inheritedBoundary` (verified old inherited parent SHA). Keep other snapshot fields required by `manage-stacked-prs`. Initialization checks membership, held ownership, local ancestry, and authenticated remote identities/heads/bases. It cannot decide whether an inherited boundary reflects the intended layer contract; the stack workflow must establish that fact.
 
+## Rebase the target
+
+Initialize the session on the exact remote PR head. Save the original head and each inherited boundary before moving any ref. For a conflict or an explicit rebase request, fetch the immediate base with the verified remote and branch names from preflight.
+
+```sh
+git fetch --no-tags "$baseRemote" "+refs/heads/$baseBranch:refs/remotes/$baseRemote/$baseBranch"
+onto=$(git rev-parse --verify "refs/remotes/$baseRemote/$baseBranch")
+git rebase --no-update-refs --reapply-cherry-picks --empty=keep --onto "$onto" "$oldBoundary"
+```
+
+For an ordinary PR, use the unique merge base of the original tip and the fetched base as `oldBoundary`. For a stack, use the target's verified `inheritedBoundary` from the original snapshot. Check stale catalog entries against Git ancestry. For the first open layer on trunk, use the actual fork point if the old catalog boundary predates an earlier rebase. If the target already contains the base, check for a stale conflict report before rewriting it.
+
+The command above assumes a linear range. Inspect merge commits first. Preserve intentional topology with `--rebase-merges`. When an earlier merge imported an old parent, identify the layer's own commits and preserve any resolution changes from the merge. Do not duplicate inherited changes or silently drop a merge resolution. Reconcile uncertain boundaries before replay.
+
+Resolve each conflict, stage the intended paths and run `git rebase --continue`. Compare `git range-diff "$oldBoundary..$oldHead" "$onto..HEAD"` and the net changes against each parent. Verify the original intent, run focused tests and record one input with `session record` before adding repair commits.
+
+```json
+{
+  "rebase": {
+    "oldBoundary": "<original inherited SHA>",
+    "onto": "<fetched immediate base SHA>",
+    "headSha": "<tip after replay>",
+    "evidence": "<range comparison and conflict resolution>",
+    "validation": [{"command":"<test>","revision":"<tip after replay>","result":"passed"}]
+  }
+}
+```
+
+The helper verifies the fetched ref, ancestry, original boundary and ordered commit authors and subjects. It cannot verify patch intent. Keep the original session head for the lease. The replayed tip starts the inventory of subsequent repair commits. For stack publication, use `onto` as `targetBoundary` and keep the snapshot unchanged. If the base or remote head moves, reconcile the new history before another attempt. Never refresh a lease to override a rejected push.
+
 ## Record each problem and validation
 
 ```sh
@@ -45,7 +75,7 @@ node "<helper>" session record --file <session> --input <record-json>
 node "<helper>" session verify --file <session>
 ```
 
-Each input contains exactly one of `problem`, `validation`, `stackPublication`, or `reassessment`. A changing problem has exactly one commit. Record it immediately after committing, before starting another repair. Duplicate reports share one problem and commit; independent problems cannot share commits or thread IDs. The agent decides root-cause identity, correctness, and validation sufficiency.
+Each input contains exactly one of `rebase`, `problem`, `validation`, `stackPublication`, or `reassessment`. A changing problem has exactly one commit. Record it immediately after committing, before starting another repair. Duplicate reports share one problem and commit; independent problems cannot share commits or thread IDs. The agent decides root-cause identity, correctness, and validation sufficiency.
 
 ```json
 {
@@ -149,7 +179,7 @@ node "<helper>" publish --session <session>
 node "<helper>" finish-threads --session <session>
 ```
 
-For ordinary PRs, publication requires clean Git state, unchanged identity/remotes, recorded commits, and final validation records at the current head. Failed and skipped checks remain recorded and do not prevent publication. It performs one explicit normal target-branch push, disables automatic tag/submodule publication, and checks the actual destination and final GitHub head. No changes means `noop`, without an empty commit or push. Completed publication is reused only if the current local/remote heads still match. Thread finishing can verify a no-op directly when no push is necessary.
+For ordinary PRs, publication requires clean Git state, unchanged identity/remotes, recorded commits, and final validation records at the current head. Failed and skipped checks remain recorded and do not prevent publication. It normally pushes once by fast-forward. For a recorded rebase it checks the remote base and uses `--force-with-lease=refs/heads/<branch>:<original-head-sha>`. Both modes disable tag and submodule publication and check the actual destination and final GitHub head. No changes means `noop`, without an empty commit or push. Completed publication is reused only if the current local/remote heads still match. Thread finishing can verify a no-op directly when no push is necessary.
 
 Finishing validates all selected thread IDs against the current PR and eligible finding author before any write. It reads the permission of each maintainer author again; a thread whose only eligible authors lost write access, or whose permission GitHub did not report, blocks every write, and the error names the author. A `fixed` thread that became outdated proceeds when its problem's repair commit (or replayed mapping) changed the thread's file, since the fix itself usually outdates the hunk; the outcome records `outdated: "repair-changed-path"`. Any other outdated thread blocks every write, and the error lists all of them. Reassess each one at the current head, then record:
 

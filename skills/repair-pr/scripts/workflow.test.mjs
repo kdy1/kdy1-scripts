@@ -105,7 +105,10 @@ else if (a[0] === 'api') {
   writeFileSync(join(bin, 'git'), `#!${process.execPath}
 const fs=require('node:fs'), cp=require('node:child_process');
 const a=process.argv.slice(2), file=process.env.REPAIR_TEST_DATA;
-if(a[0]==='ls-remote') { const d=JSON.parse(fs.readFileSync(file)); process.stdout.write(d.remote+'\\trefs/heads/fix\\n'); }
+if(a[0]==='ls-remote') {
+ const d=JSON.parse(fs.readFileSync(file)), ref=a.at(-1);
+ process.stdout.write((ref==='refs/heads/main'?d.main:d.remote)+'\\t'+ref+'\\n');
+}
 else if(a.includes('push') && a.includes('--no-follow-tags')) {
  const d=JSON.parse(fs.readFileSync(file)); d.pushCount=(d.pushCount||0)+1; d.pushArgs=a;
  if(!d.pushError) d.remote=a.at(-1).split(':')[0]; fs.writeFileSync(file,JSON.stringify(d));
@@ -636,4 +639,74 @@ test('preflight distinguishes an independent dependent PR from a missing stack l
   assert.match(f.run('preflight').stdout, /relationship missing/);
   f.update({ relationships: Object.values(prs), catalog: { branches: [] } });
   assert.match(f.run('preflight').stdout, /relationship missing/);
+});
+
+function rebaseFixture(t, stacked = false) {
+  const f = fixture(t);
+  const original = f.commit('target change');
+  f.git('checkout', '-b', 'main', f.start);
+  const main = f.commit('conflicting base change');
+  f.git('update-ref', 'refs/remotes/upstream/main', main);
+  f.git('checkout', 'fix');
+  f.update({ remote: original, main });
+  const layer = { pr: 'https://github.com/owner/repo/pull/1', branch: 'fix', headRepository: 'github.com/owner/repo',
+    headSha: original, baseBranch: 'main', inheritedBoundary: f.start };
+  if (stacked) {
+    const dir = join(f.repo, '.git', 'codex-stack-coordination');
+    mkdirSync(dir);
+    const lock = { owner: 'test', token: 'held', mode: 'repair' };
+    const stack = { id: 'stack', phase: 'ready', layers: [layer], lock };
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({ version: 1, recoveries: [], stacks: [stack] }));
+    const snapshotPath = join(f.root, 'snapshot.json'), ownership = join(f.root, 'ownership.json');
+    writeFileSync(snapshotPath, JSON.stringify(stack));
+    writeFileSync(ownership, JSON.stringify({ ...lock, snapshotPath }));
+    f.ok('session', 'init', '--file', f.session, '--pr', '1', '--stack-file', ownership);
+  } else f.init();
+  const conflict = spawnSync('git', ['rebase', '--onto', main, f.start], { cwd: f.repo });
+  assert.equal(conflict.status, 1);
+  assert.equal(f.git('diff', '--name-only', '--diff-filter=U'), 'file.txt');
+  writeFileSync(join(f.repo, 'file.txt'), 'conflicting base change\ntarget change\n');
+  f.git('add', 'file.txt');
+  f.git('-c', 'core.editor=true', 'rebase', '--continue');
+  const tip = f.git('rev-parse', 'HEAD');
+  const rebase = { oldBoundary: f.start, onto: main, headSha: tip,
+    evidence: 'Both edits retained in file.txt', validation: [f.validation(tip)] };
+  return { f, original, main, tip, rebase, layer };
+}
+
+test('a conflict rebase retains the original lease and permits a separate review fix', t => {
+  const { f, original, main, rebase } = rebaseFixture(t);
+  assert.equal(f.record({ rebase }).status, 0);
+  assert.match(f.record({ rebase }).stderr, /once/);
+  const final = f.repair();
+  f.update({ main: f.start });
+  assert.match(f.run('publish', '--session', f.session).stderr, /base changed/);
+  f.update({ main, remote: f.start });
+  assert.match(f.run('publish', '--session', f.session).stderr, /Remote PR head changed/);
+  assert.equal(f.read().pushCount, undefined);
+  f.update({ remote: original });
+  assert.equal(f.ok('publish', '--session', f.session).state, 'verified');
+  assert.deepEqual(f.read().pushArgs.filter(a => a.includes('force')), ['--force-with-lease=refs/heads/fix:' + original]);
+  assert.equal(f.read().remote, final);
+});
+
+test('rebase records reject stale boundaries and unrecorded commits', t => {
+  const { f, original, rebase } = rebaseFixture(t);
+  assert.match(f.record({ rebase: { ...rebase, oldBoundary: original } }).stderr, /boundary/);
+  assert.match(f.record({ rebase: { ...rebase, onto: f.start } }).stderr, /fetched PR base/);
+  const extra = f.commit('unrelated change');
+  assert.match(f.record({ rebase: { ...rebase, headSha: extra, validation: [f.validation(extra)] } }).stderr, /layer commits/);
+  assert.equal(JSON.parse(readFileSync(f.session)).rebase, undefined);
+});
+
+test('a rebased stack root verifies publication against the new boundary', t => {
+  const { f, main, rebase, layer } = rebaseFixture(t, true);
+  assert.equal(f.record({ rebase }).status, 0);
+  const final = f.repair();
+  const stackPublication = { complete: true, targetBoundary: main, repairCommits: [],
+    layers: [{ ...layer, headSha: final }], validation: [f.validation(final)] };
+  assert.equal(f.record({ stackPublication }).status, 0);
+  assert.equal(f.record({ validation: f.validation(final) }).status, 0);
+  f.update({ remote: final });
+  assert.equal(f.ok('finish-threads', '--session', f.session).complete, true);
 });

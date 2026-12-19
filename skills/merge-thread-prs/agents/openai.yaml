@@ -1,0 +1,8 @@
+interface:
+  display_name: "Merge Thread PRs"
+  short_description: "Merge the good PRs of the thread, and run $repair-pr on the others"
+  default_prompt: "Use $merge-thread-prs to merge each pull request linked to this thread that Codex approved with a +1, that has no unacceptable CodSpeed regression, whose required checks passed, and that has no merge conflict, and to invoke $repair-pr on each of the others."
+
+policy:
+  # Require explicit user invocation via $merge-thread-prs.
+  allow_implicit_invocation: false

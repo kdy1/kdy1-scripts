@@ -294,24 +294,48 @@ changes: every required check that did not pass is running.
 
 ### Wait with the PR watch
 
-Use this in T3 Code (the `watch_pull_request` tool is available) when
-`waitMode` is `watch`:
+Use this in T3 Code when `waitMode` is `watch`, the `watch_pull_request`
+tool is available, and you can run a shell command in the background that
+wakes you when it exits (in Claude Code, Bash with `run_in_background`).
+Otherwise, [wait with the script](#wait-with-the-script).
 
-1. Call `watch_pull_request` with the URL and `until: "merged"` for each
+The watch can sleep for a long time, for example when a required check
+stays queued. A deadline guard makes sure that the next round runs no later
+than the [wait timeout](#loop) of the targets:
+
+1. Find the deadline: for each active target with the verdict `wait`, the
+   `checkedAt` of the first check in this run that gave it the verdict `wait`
+   at its current head commit, plus 60 minutes. Use the earliest of these
+   times.
+2. Call `watch_pull_request` with the URL and `until: "merged"` for each
    active target that is open and that you did not watch in this run. The
    watch stays on for the rest of the run. Do not call it again on a wake.
-2. End your turn with one short line that names the targets that wait and
-   their pending conditions. Do not report the results yet.
-3. When T3 Code wakes the thread, start the next round of the
-   [loop](#loop) with a check. A wake does not decide a verdict. If the next
-   message is from the human, answer it first, and continue the loop unless
-   the human stops it.
+3. Start the deadline guard in the background, with all active targets, the
+   accepted keys, and the deadline as an ISO 8601 time:
 
-The watch uses no GitHub queries of the agent and no tokens while it waits.
+   ```sh
+   node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait --interval 3600 --deadline <time> [--accept-codspeed <key>]... <PR_URL>...
+   ```
+
+   The guard checks the targets one time at the start and one time at the
+   deadline. Give the background command a timeout that is longer than the
+   time to the deadline.
+4. End your turn with one short line that names the targets that wait and
+   their pending conditions. Do not report the results yet.
+5. When you wake up, start the next round of the [loop](#loop):
+   - When the watch woke you, stop the guard (in Claude Code, `TaskStop`)
+     before the check of the round.
+   - When the guard exited, use its output as the check of the round.
+
+   A wake does not decide a verdict. If the next message is from the human,
+   answer it first, and continue the loop unless the human stops it.
+
+While it sleeps, the watch uses no tokens, and the guard makes no GitHub
+queries.
 
 ### Wait with the script
 
-Use this outside T3 Code, and in T3 Code when `waitMode` is `script`. Run
+Use this when you cannot [wait with the PR watch](#wait-with-the-pr-watch). Run
 the `wait` command with all active targets and the accepted keys:
 
 ```sh

@@ -285,6 +285,13 @@ test('parseArgs', () => {
   assert.deepEqual([wait.command, wait.timeout, wait.interval], ['wait', 60, 10])
   assert.throws(() => parseArgs(['wait', '--interval', '1', 'https://github.com/o/r/pull/1']))
   assert.throws(() => parseArgs(['wait', '--timeout', 'x', 'https://github.com/o/r/pull/1']))
+  // --deadline sets the timeout to the seconds until that time.
+  const now = Date.parse('2026-12-19T09:00:00Z')
+  assert.equal(parseArgs(['wait', '--deadline', '2026-12-19T09:30:00Z', 'https://github.com/o/r/pull/1'], now).timeout, 1800)
+  assert.equal(parseArgs(['wait', '--deadline=2026-12-19T08:00:00Z', 'https://github.com/o/r/pull/1'], now).timeout, 0)
+  assert.throws(() => parseArgs(['wait', '--deadline', 'soon', 'https://github.com/o/r/pull/1'], now))
+  assert.throws(() => parseArgs(['wait', '--timeout', '60', '--deadline', '2026-12-19T09:30:00Z', 'https://github.com/o/r/pull/1'], now))
+  assert.throws(() => parseArgs(['check', '--deadline', '2026-12-19T09:30:00Z', 'https://github.com/o/r/pull/1'], now))
   // check takes no wait options.
   assert.throws(() => parseArgs(['check', '--timeout', '60', 'https://github.com/o/r/pull/1']))
 })

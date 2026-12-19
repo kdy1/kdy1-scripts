@@ -13,11 +13,17 @@ Without handoff options, each PR gets up to MERGE_PR_MAX_ATTEMPTS attempts (defa
 with exponential backoff from MERGE_PR_RETRY_BASE_MS (default 2000). A failed --auto
 attempt switches to an immediate merge, and a failed immediate merge switches back.
 Handoff options make exactly one attempt.
+A PR in a GitHub stack cannot use gh pr merge or auto-merge. For such a PR the helper
+uses the asynchronous merge API (PUT .../merge-async) with squash, polls the result
+every MERGE_PR_POLL_MS (default 2000) for up to MERGE_PR_ASYNC_TIMEOUT_MS (default
+600000), and refuses a merge that would also merge a lower layer that is not a target.
 Exit code: 0 when every PR is verified merged, queued, or auto-merge pending; 1 otherwise.
 `;
 
 const maxAttempts = positiveInteger(process.env.MERGE_PR_MAX_ATTEMPTS, 5);
 const retryBaseMs = positiveInteger(process.env.MERGE_PR_RETRY_BASE_MS, 2000, true);
+const pollMs = positiveInteger(process.env.MERGE_PR_POLL_MS, 2000, true);
+const asyncTimeoutMs = positiveInteger(process.env.MERGE_PR_ASYNC_TIMEOUT_MS, 600000, true);
 // Errors that the same command can clear on a later attempt, for example after
 // GitHub recalculates mergeability because an earlier PR in the run changed the base.
 const transientError = /Base branch was modified|submitted too quickly|secondary rate limit|still being processed|mergeability|timed? ?out|HTTP 5\d\d|ECONNRESET|connection reset|unexpected EOF/i;
@@ -129,12 +135,12 @@ function confirmsQueue(merge, url) {
   });
 }
 
-function attempt(target, options) {
-  const repoArgs = options.repo ? ["--repo", options.repo] : [];
-  const args = ["pr", "merge", target, "--squash"];
-  if (options.auto) args.push("--auto");
-  if (options.head) args.push("--match-head-commit", options.head);
-  const merge = runGh([...args, ...repoArgs]);
+function identityKey(identity) {
+  return `${identity.host}/${identity.repo}#${identity.number}`.toLowerCase();
+}
+
+// Resolves the host, repository, and number of a target once, before any merge.
+function resolveIdentity(target, options) {
   let identity = pullRequestIdentity(target);
   let lookup = null;
   if (!identity && options.repo) identity = { ...repositoryIdentity(options.repo), number: target };
@@ -142,13 +148,97 @@ function attempt(target, options) {
     lookup = runGh(["pr", "view", target, "--json", "url"]);
     try { identity = pullRequestIdentity(readJson(lookup).url); } catch { /* Preserve lookup failure as verification evidence. */ }
   }
-  const verification = identity
-    ? runGh(["api", "--hostname", identity.host, `repos/${identity.repo}/pulls/${identity.number}`])
-    : lookup;
+  return { identity, lookup };
+}
+
+function readPullRequest(identity) {
+  return runGh(["api", "--hostname", identity.host, `repos/${identity.repo}/pulls/${identity.number}`]);
+}
+
+// The stack membership of a PR. GitHub sets the REST "stack" object only for a PR in a stack.
+function stackOf(pr) {
+  const stack = pr?.stack;
+  if (!stack || typeof stack !== "object" || !Number.isInteger(stack.number)) return null;
+  return { number: stack.number, position: stack.position ?? null, size: stack.size ?? null };
+}
+
+function parseJson(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" ? value : null;
+  } catch { return null; }
+}
+
+// Finds open, unmerged lower layers of the stack that are not targets of this run.
+// The asynchronous merge API also merges every such layer, so the helper refuses it.
+function unauthorizedLowerLayers(identity, stack, authorized) {
+  if (stack.position === 1) return { layers: [] };
+  const read = runGh(["api", "--hostname", identity.host, `repos/${identity.repo}/stacks/${stack.number}`]);
+  const members = parseJson(read.stdout)?.pull_requests;
+  if (read.exitCode !== 0 || read.error || !Array.isArray(members)) {
+    return { read, error: `Cannot read the members of stack ${stack.number}` };
+  }
+  const index = members.findIndex((member) => String(member?.number) === identity.number);
+  if (index < 0) return { read, error: `Stack ${stack.number} does not contain #${identity.number}` };
+  const layers = members.slice(0, index)
+    .filter((member) => member?.state === "open" && member?.merged_at == null)
+    .map((member) => member.number)
+    .filter((number) => !authorized.has(identityKey({ ...identity, number: String(number) })));
+  return { read, layers };
+}
+
+// Merges a stacked PR through the asynchronous merge API. A stack cannot use the
+// synchronous merge endpoints that gh pr merge uses, and it does not support auto-merge.
+// https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously
+function mergeAsync(identity, stack, options, authorized) {
+  const guard = unauthorizedLowerLayers(identity, stack, authorized);
+  if (guard.error || guard.layers.length) {
+    const message = guard.error ?? `Merging #${identity.number} also merges lower stack layers that are not targets: ${guard.layers.map((n) => `#${n}`).join(", ")}. Pass them as targets in bottom-to-top order.`;
+    return {
+      api: "merge-async", status: null, uuid: null, blocked: !guard.error,
+      exitCode: guard.read?.exitCode ?? null, stdout: guard.read?.stdout ?? "",
+      stderr: guard.read?.stderr ?? "", error: message,
+    };
+  }
+  const path = `repos/${identity.repo}/pulls/${identity.number}/merge-async`;
+  const fields = ["-f", "merge_method=squash", "-f", "merge_action=default"];
+  if (options.head) fields.push("-f", `sha=${options.head}`);
+  let call = runGh(["api", "--hostname", identity.host, "--method", "PUT", path, ...fields]);
+  // gh api prints the response body also for an HTTP error, for example the
+  // pending request that a 409 Conflict returns for an existing merge request.
+  let body = parseJson(call.stdout);
+  const uuid = typeof body?.details?.uuid === "string" ? body.details.uuid : null;
+  const deadline = Date.now() + asyncTimeoutMs;
+  while (body?.status === "pending" && uuid && Date.now() < deadline) {
+    sleep(pollMs);
+    const poll = runGh(["api", "--hostname", identity.host, `${path}/${uuid}`]);
+    const next = parseJson(poll.stdout);
+    call = poll;
+    if (poll.exitCode === 0 && !poll.error && typeof next?.status === "string") body = next;
+  }
+  return {
+    api: "merge-async", status: typeof body?.status === "string" ? body.status : null,
+    message: body?.details?.message ?? null, uuid,
+    exitCode: call.exitCode, stdout: call.stdout, stderr: call.stderr, error: call.error,
+  };
+}
+
+function attempt(target, options, resolved, stack, authorized) {
+  const { identity, lookup } = resolved;
+  let merge;
+  if (stack && identity) merge = mergeAsync(identity, stack, options, authorized);
+  else {
+    const repoArgs = options.repo ? ["--repo", options.repo] : [];
+    const args = ["pr", "merge", target, "--squash"];
+    if (options.auto) args.push("--auto");
+    if (options.head) args.push("--match-head-commit", options.head);
+    merge = { api: "gh pr merge", ...runGh([...args, ...repoArgs]) };
+  }
+  const verification = identity ? readPullRequest(identity) : lookup;
   const result = {
     target, url: pullRequestIdentity(target) ? target : null,
     outcome: "unverified", mergeCommitSha: null, state: null, mergedAt: null,
-    autoMergeRequest: null, merge, verification: { ...verification, error: null },
+    autoMergeRequest: null, stack, merge, verification: { ...verification, error: null },
   };
   try {
     if (!identity) throw new Error(lookup?.error || lookup?.stderr.trim() || "Cannot identify PR repository");
@@ -156,6 +246,7 @@ function attempt(target, options) {
     const actual = pullRequestIdentity(pr.html_url);
     if (!actual || actual.host !== identity.host || actual.repo.toLowerCase() !== identity.repo.toLowerCase() || actual.number !== identity.number) throw new Error("Missing or mismatched PR URL");
     result.url = pr.html_url;
+    result.stack = stackOf(pr);
     if (typeof pr.merged !== "boolean" || !["open", "closed"].includes(pr.state)) throw new Error("Missing or invalid PR state");
     result.state = pr.merged ? "MERGED" : pr.state.toUpperCase();
     result.mergedAt = pr.merged_at ?? null;
@@ -164,7 +255,7 @@ function attempt(target, options) {
     if (result.state === "MERGED") {
       if (!result.mergeCommitSha) throw new Error("Merged PR has no merge commit SHA");
       result.outcome = "merged";
-    } else if (result.state === "OPEN" && confirmsQueue(merge, pr.html_url)) {
+    } else if (result.state === "OPEN" && (merge.api === "merge-async" ? merge.status === "enqueued" : confirmsQueue(merge, pr.html_url))) {
       result.outcome = "queued";
     } else if (result.state === "OPEN" && pr.auto_merge != null) {
       result.outcome = "auto_merge_pending";
@@ -183,18 +274,28 @@ function nextAuto(auto, merge) {
   return !auto;
 }
 
-function mergeTarget(target, options) {
+function mergeTarget(target, options, resolved, authorized) {
   const retry = options.auto && !options.head;
   const attempts = [];
   let auto = options.auto;
+  // Read the PR first to find whether it is in a stack, which selects the merge API.
+  // A failed read leaves the choice to the verification read of the first attempt.
+  let stack = resolved.identity ? stackOf(parseJson(readPullRequest(resolved.identity).stdout)) : null;
   for (let number = 1; ; number++) {
-    const result = attempt(target, { ...options, auto });
+    const result = attempt(target, { ...options, auto: stack ? false : auto }, resolved, stack, authorized);
     attempts.push({
-      auto, outcome: result.outcome, exitCode: result.merge.exitCode,
+      api: result.merge.api, auto: stack ? false : auto, outcome: result.outcome, exitCode: result.merge.exitCode,
       output: mergeOutput(result.merge).trim(), verificationError: result.verification.error,
     });
-    const done = result.outcome !== "unverified" || result.state === "CLOSED";
+    const done = result.outcome !== "unverified" || result.state === "CLOSED" || result.merge.blocked;
     if (done || !retry || number >= maxAttempts) return { ...result, attempts };
+    // The latest read decides the merge API of the next attempt.
+    stack = result.stack;
+    if (stack) {
+      // A stack merge has no auto-merge mode to switch to, so retry the same request.
+      sleep(retryBaseMs * 2 ** (number - 1));
+      continue;
+    }
     const next = nextAuto(auto, result.merge);
     // Switching away from a rejected auto-merge request needs no wait.
     if (!(auto && !next)) sleep(retryBaseMs * 2 ** (number - 1));
@@ -218,7 +319,9 @@ function main(args) {
     process.exitCode = error ? 1 : 0;
     return;
   }
-  const results = options.targets.map((target) => mergeTarget(target, options));
+  const resolved = options.targets.map((target) => resolveIdentity(target, options));
+  const authorized = new Set(resolved.filter((item) => item.identity).map((item) => identityKey(item.identity)));
+  const results = options.targets.map((target, i) => mergeTarget(target, options, resolved[i], authorized));
   process.stdout.write(`${JSON.stringify({ results }, null, 2)}\n`);
   process.exitCode = results.some((result) => result.outcome === "unverified") ? 1 : 0;
 }

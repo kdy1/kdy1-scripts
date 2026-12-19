@@ -15,8 +15,8 @@ Automatic skill selection alone does not authorize merging or enabling auto-merg
 
 ## Core Rules
 
-- Always use `gh pr merge` with `--squash`. Do not substitute merge commits or rebase merges.
-- Never specify `--subject` or its short form `-t`, including an empty value. Leave the commit subject to the default `gh` and GitHub behavior. Do not override it interactively or through another merge interface.
+- Always squash-merge. Use `gh pr merge` with `--squash`, except for a PR in a GitHub stack (see **Stacked PRs**). Do not substitute merge commits or rebase merges.
+- Never specify `--subject` or its short form `-t`, including an empty value. Leave the commit subject to the default `gh` and GitHub behavior. Do not override it interactively or through another merge interface, including the `commit_title` and `commit_message` fields of the asynchronous merge API.
 
 See the [GitHub CLI merge documentation](https://cli.github.com/manual/gh_pr_merge) for these options.
 
@@ -40,9 +40,20 @@ Once the target is identified for a direct invocation, attempt the merge immedia
 node <SKILL_DIR>/scripts/merge-pr.mjs merge <PR_URL> [<PR_URL>...]
 ```
 
-An explicit PR number can replace `<PR_URL>`; use the repository checkout or pass `--repo [HOST/]OWNER/REPO`. The helper runs `gh pr merge` with `--squash --auto` by default, omits `--auto` with `--no-auto`, and never passes a subject, administrator bypass, or branch-deletion option. It accepts no arbitrary `gh` options. The head option requires a full 40-character SHA. Do not fix source, change PR metadata, submit approvals, or bypass rules to make the merge succeed. Additional actions require applicable human instructions. The two core rules still apply.
+An explicit PR number can replace `<PR_URL>`; use the repository checkout or pass `--repo [HOST/]OWNER/REPO`. The helper first reads each PR through REST only to find whether it is in a GitHub stack. This read selects the merge API; it is not a readiness check. For a PR that is not in a stack, the helper runs `gh pr merge` with `--squash --auto` by default, omits `--auto` with `--no-auto`, and never passes a subject, administrator bypass, or branch-deletion option. It accepts no arbitrary `gh` options. The head option requires a full 40-character SHA. Do not fix source, change PR metadata, submit approvals, or bypass rules to make the merge succeed. Additional actions require applicable human instructions. The two core rules still apply.
 
 For multiple directly requested PRs without dependent-stack handoff constraints, pass them in the requested order, or the supplied list order when no separate order is specified. The helper attempts them sequentially and continues after an individual failure.
+
+### Stacked PRs
+
+GitHub cannot merge a PR in a stack through `gh pr merge` or the other synchronous merge endpoints, and it does not support auto-merge for such a PR. When the REST `stack` object of a PR is not null, the helper uses the [asynchronous merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously) instead:
+
+- It sends `PUT .../merge-async` with `merge_method=squash` and `merge_action=default`. GitHub merges directly, or adds the stack to the merge queue of the base branch when the branch requires one. `--match-head-commit` becomes the `sha` field. The helper sends no commit title or message.
+- It polls the result every 2 seconds for up to 10 minutes (`MERGE_PR_POLL_MS` and `MERGE_PR_ASYNC_TIMEOUT_MS`). GitHub returns the existing request for a PR that already has one, and the helper polls that request.
+- A merge request for a stack layer also merges every unmerged layer below it. Before an upper layer, the helper reads the stack. If an open lower layer is not one of the targets, the helper does not send the request and reports the PR as `unverified` with `merge.blocked` set. To merge an upper layer, pass its unmerged lower layers as targets too, in bottom-to-top order. Ask the user before you add a lower layer that the request did not identify.
+- `--no-auto` does not change the request: a stack merge is always immediate. GitHub still enforces branch protection and rules, and no bypass is possible.
+
+A handoff that passes `--match-head-commit` for a stack layer must make sure that the lower layers are merged first, because the helper refuses to merge them.
 
 ### Retries
 
@@ -51,16 +62,17 @@ The goal of a direct invocation is a merged PR. Whether GitHub merges it now or 
 - When GitHub rejects the auto-merge request because the PR can merge now (`is in clean status`), the next attempt merges immediately without a wait.
 - After a transient error, such as `Base branch was modified` when an earlier PR in the same run changed the base, the next attempt uses the same mode.
 - After a different failure, the next attempt switches between auto-merge and an immediate merge.
-- The helper does not retry a closed PR.
+- The helper does not retry a closed PR, or a stack merge that it refused because of a lower layer that is not a target.
+- A stacked PR has no auto-merge mode, so each retry sends the same asynchronous merge request.
 
 With `--no-auto` or `--match-head-commit`, the helper makes exactly one attempt, because the caller owns readiness gates and retries.
 
 ## Verify and Report
 
-The helper reads the PR through REST after each attempt, even when the merge command fails. It verifies the REST `merged`, `merged_at`, `merge_commit_sha`, and `auto_merge` fields. A numeric target without `--repo` retains the current-repository PR lookup before that REST read. Its JSON `results` preserve the input `target`, URL, `outcome`, `mergeCommitSha`, PR state, the last merge command's exit code and output, the verification output/error, and an `attempts` list with the mode, outcome, and output of each attempt.
+The helper reads the PR through REST after each attempt, even when the merge command fails. It verifies the REST `merged`, `merged_at`, `merge_commit_sha`, and `auto_merge` fields. A numeric target without `--repo` retains the current-repository PR lookup before that REST read. Its JSON `results` preserve the input `target`, URL, `outcome`, `mergeCommitSha`, PR state, the `stack` membership (`number`, `position`, `size`, or null), the last merge command's `api`, exit code and output (for a stacked PR, also the asynchronous `status`, `message`, and `uuid`), the verification output/error, and an `attempts` list with the API, mode, outcome, and output of each attempt.
 
 - `merged`: GitHub confirms merged state and a merge commit SHA. Report completion with its URL and SHA.
-- `queued`: GitHub confirms open state and the CLI explicitly confirms queue registration. Report queued and pending.
+- `queued`: GitHub confirms open state, and the CLI explicitly confirms queue registration or the asynchronous merge API returns `enqueued`. Report queued and pending.
 - `auto_merge_pending`: GitHub confirms open state with non-null `autoMergeRequest`. Report auto-merge enabled and pending.
 - `unverified`: State, commit SHA, or the outcome cannot be confirmed. Report the verification error and any known state.
 

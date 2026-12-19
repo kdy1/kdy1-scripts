@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import {
+  CODEX_LOGIN,
+  CODSPEED_APP,
+  CODSPEED_LOGIN,
+  applyCodspeedAccept,
+  codspeedKey,
+  evaluateCi,
+  evaluateCodex,
+  evaluateCodspeed,
+  evaluateConflict,
+  parseArgs,
+  parsePullUrl,
+  reportOf,
+  verdictOf,
+} from './merge-thread-prs.mjs'
+
+const HEAD = 'd8773a000f58cf40d5cbd88741873ef0711be90c'
+const OLD = '1a60882365c1ff7fb8a32356c5f8d6973bb243af'
+const SCRIPT = fileURLToPath(new URL('./merge-thread-prs.mjs', import.meta.url))
+
+function codexState(review, updatedAt = '2026-12-10T01:19:41Z') {
+  const state = { code_review: review, security_review: { commit_sha: null, status: null } }
+  return {
+    user: { login: CODEX_LOGIN },
+    updated_at: updatedAt,
+    body: `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${JSON.stringify(state)} -->\n\n<details>`,
+  }
+}
+
+const clean = { commit_sha: HEAD, has_any_findings: false, has_unresolved_findings: false, status: 'completed' }
+const plusOne = [{ content: '+1', user: { login: CODEX_LOGIN } }]
+
+const REGRESSED = '| ❌ | [`` image/compare[P7] ``](https://app.codspeed.io/o/r/runs/1?uri=benches%2Fimage.rs%3A%3Acompare) | 1.5 ms | 1.6 ms | -9.45% |'
+const IMPROVED = '| ⚡ | [`` parse/large ``](https://app.codspeed.io/o/r/runs/1?uri=benches%2Fparse.rs%3A%3Alarge) | 10 ms | 5 ms | +100% |'
+
+function codspeedComment(lines, commit = HEAD.slice(0, 7)) {
+  return {
+    user: { login: CODSPEED_LOGIN },
+    updated_at: '2026-12-10T01:21:15Z',
+    html_url: 'https://github.com/o/r/pull/1#issuecomment-1',
+    body: [
+      '<!-- __CODSPEED_PERFORMANCE_REPORT_COMMENT__ -->',
+      ...lines,
+      '',
+      `<sub>Comparing <code>t3/fix</code> (${commit}) with <code>main</code> (4fe6a98)</sub>`,
+    ].join('\n'),
+  }
+}
+
+function run(overrides = {}) {
+  return { id: 1, name: 'build', head_sha: HEAD, status: 'completed', conclusion: 'success', ...overrides }
+}
+
+test('parsePullUrl accepts only pull request URLs', () => {
+  assert.deepEqual(parsePullUrl('https://github.com/o/r/pull/12'), { owner: 'o', name: 'r', repo: 'o/r', number: 12 })
+  assert.equal(parsePullUrl('https://github.com/o/r/pull/12/files').number, 12)
+  assert.equal(parsePullUrl('https://github.com/o/r/issues/12'), null)
+  assert.equal(parsePullUrl('12'), null)
+})
+
+test('codex: needs a +1 and a clean review of the head commit', () => {
+  assert.equal(evaluateCodex(plusOne, [codexState(clean)], HEAD).ok, true)
+  assert.equal(evaluateCodex([], [codexState(clean)], HEAD).ok, false)
+  assert.equal(evaluateCodex([{ content: '+1', user: { login: 'someone' } }], [codexState(clean)], HEAD).ok, false)
+  assert.match(evaluateCodex(plusOne, [codexState({ ...clean, commit_sha: OLD })], HEAD).detail, /not the head/)
+  assert.equal(evaluateCodex(plusOne, [codexState({ ...clean, has_unresolved_findings: true })], HEAD).ok, false)
+  assert.equal(evaluateCodex(plusOne, [], HEAD).ok, false)
+  // The latest review state decides.
+  const states = [codexState({ ...clean, commit_sha: OLD }, '2026-12-10T02:00:00Z'), codexState(clean, '2026-12-10T01:00:00Z')]
+  assert.equal(evaluateCodex(plusOne, states, HEAD).ok, false)
+})
+
+test('reportOf parses regressions and improvements', () => {
+  const report = reportOf(['`❌ 1` regressed benchmark', '`⚡ 1` improved benchmark', REGRESSED, IMPROVED].join('\n'))
+  assert.equal(report.regressedCount, 1)
+  assert.equal(report.improvedCount, 1)
+  assert.equal(report.regressions[0].name, 'image/compare[P7]')
+  assert.equal(report.regressions[0].change, '-9.45%')
+  assert.equal(report.improvements[0].change, '+100%')
+  assert.equal(report.regressionsComplete, true)
+  assert.equal(reportOf(['`❌ 3` regressed benchmarks', REGRESSED].join('\n')).regressionsComplete, false)
+})
+
+test('codspeed: passes without CodSpeed in the repository', () => {
+  const result = evaluateCodspeed(false, [], [run({ status: 'in_progress' })], HEAD)
+  assert.equal(result.ok, true)
+  assert.equal(result.configured, false)
+})
+
+test('codspeed: the check run decides', () => {
+  const analysis = (o) => run({ id: 9, name: 'CodSpeed Performance Analysis', app: { slug: CODSPEED_APP }, ...o })
+  assert.equal(evaluateCodspeed(true, [], [analysis({ output: { title: 'No performance changes' } })], HEAD).ok, true)
+  assert.equal(evaluateCodspeed(true, [], [analysis({ status: 'in_progress' })], HEAD).ok, false)
+  const regressed = evaluateCodspeed(true, [], [analysis({ conclusion: 'neutral', output: { title: 'Performance Regression: -3.88%', summary: REGRESSED } })], HEAD)
+  assert.equal(regressed.ok, false)
+  assert.equal(regressed.review.regressions.length, 1)
+  // A check run is found even when no workflow mentions CodSpeed.
+  assert.equal(evaluateCodspeed(false, [], [analysis({ status: 'queued' })], HEAD).ok, false)
+})
+
+test('codspeed: a comment on the head commit decides without a check run', () => {
+  assert.equal(evaluateCodspeed(true, [codspeedComment(['## Merging this PR will **not alter performance**'])], [run()], HEAD).ok, true)
+  const regressed = evaluateCodspeed(true, [codspeedComment(['## Merging this PR will **degrade performance by 9.45%**', '`❌ 1` regressed benchmark', REGRESSED, IMPROVED])], [run()], HEAD)
+  assert.equal(regressed.ok, false)
+  assert.equal(regressed.review.improvements.length, 1)
+  // A comment for another commit is not a result.
+  const old = evaluateCodspeed(true, [codspeedComment(['## Merging this PR will **not alter performance**'], OLD.slice(0, 7))], [run({ name: 'codspeed-benchmarks' })], HEAD)
+  assert.match(old.detail, /CodSpeed jobs ran/)
+})
+
+test('codspeed: without a result, passes only when CodSpeed jobs were skipped', () => {
+  assert.equal(evaluateCodspeed(true, [], [run(), run({ id: 2, name: 'codspeed', conclusion: 'skipped' })], HEAD).ok, true)
+  assert.equal(evaluateCodspeed(true, [], [run({ status: 'in_progress' })], HEAD).ok, false)
+  assert.equal(evaluateCodspeed(true, [], [], HEAD).ok, false)
+})
+
+test('codspeed: an accepted key applies only to the same regressions', () => {
+  const regressions = reportOf(REGRESSED).regressions
+  const key = codspeedKey('o/r', 1, HEAD, regressions)
+  assert.notEqual(key, codspeedKey('o/r', 1, OLD, regressions))
+  assert.notEqual(key, codspeedKey('o/r', 2, HEAD, regressions))
+  const result = { ok: false, detail: 'CodSpeed: regression', review: { regressedCount: 1, regressions } }
+  assert.equal(applyCodspeedAccept(result, key, new Set([key])).ok, true)
+  assert.equal(applyCodspeedAccept(result, key, new Set(['0000000000000000'])).ok, false)
+  assert.equal(applyCodspeedAccept({ ok: false, detail: 'pending' }, null, new Set([key])).ok, false)
+})
+
+test('ci: every required check must pass', () => {
+  const check = (name, conclusion, isRequired = true, status = 'COMPLETED', startedAt = '2026-12-10T01:00:00Z') =>
+    ({ __typename: 'CheckRun', name, status, conclusion, isRequired, startedAt })
+  assert.equal(evaluateCi([check('lint', 'FAILURE', false)], new Set()).ok, true)
+  assert.equal(evaluateCi([check('test', 'SUCCESS'), check('lint', 'SKIPPED')], new Set()).ok, true)
+  assert.equal(evaluateCi([check('test', 'FAILURE')], new Set()).ok, false)
+  assert.equal(evaluateCi([check('test', null, true, 'IN_PROGRESS')], new Set()).ok, false)
+  // A required check that has not reported fails.
+  assert.match(evaluateCi([check('lint', 'SUCCESS', false)], new Set(['test'])).detail, /test \(MISSING\)/)
+  // A newer attempt replaces a failed one.
+  assert.equal(evaluateCi([check('test', 'FAILURE', true, 'COMPLETED', '2026-12-10T01:00:00Z'), check('test', 'SUCCESS', true, 'COMPLETED', '2026-12-10T02:00:00Z')], new Set()).ok, true)
+  assert.equal(evaluateCi([{ __typename: 'StatusContext', context: 'ci/x', state: 'PENDING', isRequired: true }], new Set()).ok, false)
+  assert.equal(evaluateCi([{ __typename: 'StatusContext', context: 'ci/x', state: 'SUCCESS', isRequired: true }], new Set()).ok, true)
+})
+
+test('conflict: needs a computed, mergeable state', () => {
+  assert.equal(evaluateConflict('MERGEABLE', 'CLEAN').ok, true)
+  assert.equal(evaluateConflict('MERGEABLE', 'UNSTABLE').ok, true)
+  assert.equal(evaluateConflict('CONFLICTING', 'DIRTY').ok, false)
+  assert.equal(evaluateConflict('UNKNOWN', 'UNKNOWN').ok, false)
+})
+
+test('verdictOf', () => {
+  const pr = { state: 'OPEN', merged: false, isDraft: false, baseRefName: 'main', defaultBranch: 'main' }
+  const ok = { ok: true, detail: '' }
+  const all = { codex: ok, codspeed: ok, ci: ok, conflict: ok }
+  assert.equal(verdictOf(pr, all).verdict, 'merge')
+  assert.equal(verdictOf({ ...pr, merged: true, state: 'MERGED' }, {}).verdict, 'skip')
+  assert.equal(verdictOf({ ...pr, state: 'CLOSED' }, {}).verdict, 'skip')
+  assert.equal(verdictOf({ ...pr, isDraft: true }, all).verdict, 'hold')
+  assert.equal(verdictOf({ ...pr, baseRefName: 'stack/1' }, all).verdict, 'hold')
+  assert.equal(verdictOf(pr, { ...all, ci: { ok: false, detail: 'x' } }).verdict, 'repair')
+  const review = { ok: false, detail: 'regressed', review: {} }
+  assert.equal(verdictOf(pr, { ...all, codspeed: review }).verdict, 'review_codspeed')
+  assert.equal(verdictOf(pr, { ...all, codspeed: review, conflict: { ok: false, detail: 'x' } }).verdict, 'repair')
+  assert.equal(verdictOf(pr, { ...all, codspeed: { ok: false, detail: 'pending' } }).verdict, 'repair')
+})
+
+test('parseArgs', () => {
+  const key = 'abcdef0123456789'
+  const args = parseArgs(['check', 'https://github.com/o/r/pull/2', '--accept-codspeed', key, 'https://github.com/o/r/pull/1', 'https://github.com/o/r/pull/2'])
+  assert.deepEqual(args.targets.map((t) => t.number), [1, 2])
+  assert.deepEqual([...args.accepted], [key])
+  assert.throws(() => parseArgs(['merge', 'https://github.com/o/r/pull/1']))
+  assert.throws(() => parseArgs(['check']))
+  assert.throws(() => parseArgs(['check', '--accept-codspeed', 'xyz', 'https://github.com/o/r/pull/1']))
+  assert.throws(() => parseArgs(['check', '12']))
+})
+
+test('the CLI rejects wrong arguments with exit code 2', () => {
+  const result = spawnSync(process.execPath, [SCRIPT, 'check'], { encoding: 'utf8' })
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /usage/)
+})

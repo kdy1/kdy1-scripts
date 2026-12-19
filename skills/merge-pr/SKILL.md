@@ -49,7 +49,7 @@ For multiple directly requested PRs without dependent-stack handoff constraints,
 GitHub cannot merge a PR in a stack through `gh pr merge` or the other synchronous merge endpoints, and it does not support auto-merge for such a PR. When the REST `stack` object of a PR is not null, the helper uses the [asynchronous merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously) instead:
 
 - It sends `PUT .../merge-async` with `merge_method=squash` and `merge_action=default`. GitHub merges directly, or adds the stack to the merge queue of the base branch when the branch requires one. `--match-head-commit` becomes the `sha` field. The helper sends no commit title or message.
-- It polls the result every 2 seconds for up to 10 minutes (`MERGE_PR_POLL_MS` and `MERGE_PR_ASYNC_TIMEOUT_MS`). GitHub returns the existing request for a PR that already has one, and the helper polls that request.
+- It polls the result every 2 seconds for up to 10 minutes (`MERGE_PR_POLL_MS` and `MERGE_PR_ASYNC_TIMEOUT_MS`). GitHub returns the existing request for a PR that already has one. The helper polls that request only when its `merge_method` is `squash` and, with `--match-head-commit`, its `expected_head_sha` is that SHA. Otherwise it reports the PR as `unverified` with `merge.blocked` set, and does not retry.
 - A merge request for a stack layer also merges every unmerged layer below it. Before an upper layer, the helper reads the stack. If an open lower layer is not one of the targets, the helper does not send the request and reports the PR as `unverified` with `merge.blocked` set. To merge an upper layer, pass its unmerged lower layers as targets too, in bottom-to-top order. Ask the user before you add a lower layer that the request did not identify.
 - `--no-auto` does not change the request: a stack merge is always immediate. GitHub still enforces branch protection and rules, and no bypass is possible.
 
@@ -69,12 +69,12 @@ With `--no-auto` or `--match-head-commit`, the helper makes exactly one attempt,
 
 ## Verify and Report
 
-The helper reads the PR through REST after each attempt, even when the merge command fails. It verifies the REST `merged`, `merged_at`, `merge_commit_sha`, and `auto_merge` fields. A numeric target without `--repo` retains the current-repository PR lookup before that REST read. Its JSON `results` preserve the input `target`, URL, `outcome`, `mergeCommitSha`, PR state, the `stack` membership (`number`, `position`, `size`, or null), the last merge command's `api`, exit code and output (for a stacked PR, also the asynchronous `status`, `message`, and `uuid`), the verification output/error, and an `attempts` list with the API, mode, outcome, and output of each attempt.
+The helper reads the PR through REST after each attempt, even when the merge command fails. It verifies the REST `merged`, `merged_at`, `merge_commit_sha`, and `auto_merge` fields. A numeric target without `--repo` uses a current-repository PR lookup before the first attempt. When that lookup fails, the helper repeats it after each merge command and before the REST read. Its JSON `results` preserve the input `target`, URL, `outcome`, `mergeCommitSha`, PR state, the `stack` membership (`number`, `position`, `size`, or null), the last merge command's `api`, exit code and output (for a stacked PR, also the asynchronous `status`, `message`, and `uuid`), the verification output/error, and an `attempts` list with the API, mode, outcome, and output of each attempt.
 
 - `merged`: GitHub confirms merged state and a merge commit SHA. Report completion with its URL and SHA.
 - `queued`: GitHub confirms open state, and the CLI explicitly confirms queue registration or the asynchronous merge API returns `enqueued`. Report queued and pending.
 - `auto_merge_pending`: GitHub confirms open state with non-null `autoMergeRequest`. Report auto-merge enabled and pending.
-- `unverified`: State, commit SHA, or the outcome cannot be confirmed. Report the verification error and any known state.
+- `unverified`: State, commit SHA, or the outcome cannot be confirmed. Report the verification error and any known state. A result with `merge.blocked` set is always `unverified`, also when the REST read shows a merged PR, because the helper sent no merge request.
 
 Queue eligibility or a promise to add the PR when ready does not confirm registration. Unknown or suppressed CLI output does not establish a queued result. Pending outcomes are not completed merges. Do not block the attempt because a queue applies or add `--admin` to bypass it.
 

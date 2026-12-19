@@ -187,6 +187,21 @@ function unauthorizedLowerLayers(identity, stack, authorized) {
   return { read, layers };
 }
 
+// Compares a pending merge request with the requested squash method and head SHA.
+// A 409 Conflict returns an existing request whose options can differ, so its
+// fields must be present and match. A new request is checked only for the fields it has.
+function requestMismatch(details, options, existing) {
+  const method = details?.merge_method;
+  const head = details?.expected_head_sha;
+  if (existing ? method !== "squash" : method != null && method !== "squash") {
+    return `merge_method is ${method ?? "missing"}, not squash`;
+  }
+  if (options.head && (existing ? head?.toLowerCase() !== options.head.toLowerCase() : head != null && head.toLowerCase() !== options.head.toLowerCase())) {
+    return `expected_head_sha is ${head ?? "missing"}, not ${options.head}`;
+  }
+  return null;
+}
+
 // Merges a stacked PR through the asynchronous merge API. A stack cannot use the
 // synchronous merge endpoints that gh pr merge uses, and it does not support auto-merge.
 // https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously
@@ -208,6 +223,15 @@ function mergeAsync(identity, stack, options, authorized) {
   // pending request that a 409 Conflict returns for an existing merge request.
   let body = parseJson(call.stdout);
   const uuid = typeof body?.details?.uuid === "string" ? body.details.uuid : null;
+  const mismatch = body?.status === "pending" ? requestMismatch(body.details, options, call.exitCode !== 0) : null;
+  if (mismatch) {
+    // The options of an existing request can differ from this request. Do not adopt it.
+    return {
+      api: "merge-async", status: body.status, message: body.details?.message ?? null, uuid, blocked: true,
+      exitCode: call.exitCode, stdout: call.stdout, stderr: call.stderr,
+      error: `The merge request${uuid ? ` ${uuid}` : ""} does not match this request: ${mismatch}`,
+    };
+  }
   const deadline = Date.now() + asyncTimeoutMs;
   while (body?.status === "pending" && uuid && Date.now() < deadline) {
     sleep(pollMs);
@@ -224,9 +248,8 @@ function mergeAsync(identity, stack, options, authorized) {
 }
 
 function attempt(target, options, resolved, stack, authorized) {
-  const { identity, lookup } = resolved;
   let merge;
-  if (stack && identity) merge = mergeAsync(identity, stack, options, authorized);
+  if (stack && resolved.identity) merge = mergeAsync(resolved.identity, stack, options, authorized);
   else {
     const repoArgs = options.repo ? ["--repo", options.repo] : [];
     const args = ["pr", "merge", target, "--squash"];
@@ -234,6 +257,12 @@ function attempt(target, options, resolved, stack, authorized) {
     if (options.head) args.push("--match-head-commit", options.head);
     merge = { api: "gh pr merge", ...runGh([...args, ...repoArgs]) };
   }
+  // A failed lookup can be transient, so look the PR up again after each merge command.
+  if (!resolved.identity) {
+    Object.assign(resolved, resolveIdentity(target, options));
+    if (resolved.identity) authorized.add(identityKey(resolved.identity));
+  }
+  const { identity, lookup } = resolved;
   const verification = identity ? readPullRequest(identity) : lookup;
   const result = {
     target, url: pullRequestIdentity(target) ? target : null,
@@ -252,6 +281,9 @@ function attempt(target, options, resolved, stack, authorized) {
     result.mergedAt = pr.merged_at ?? null;
     result.mergeCommitSha = typeof pr.merge_commit_sha === "string" && pr.merge_commit_sha.trim() ? pr.merge_commit_sha : null;
     result.autoMergeRequest = pr.auto_merge ?? null;
+    // The helper sent no merge request, so a later state does not confirm this request.
+    // For example, a mismatched existing request can merge another head before this read.
+    if (merge.blocked) throw new Error(merge.error);
     if (result.state === "MERGED") {
       if (!result.mergeCommitSha) throw new Error("Merged PR has no merge commit SHA");
       result.outcome = "merged";

@@ -42,6 +42,17 @@
 // `wait`, or a pull request gets the verdict merge, review_codspeed, repair,
 // or error, or --timeout seconds (default 540) pass.
 //
+// The PR watch of T3 Code (`watch_pull_request`) wakes the thread when a
+// check fails, when the required checks pass, on a new comment or review, on
+// a conflict, and on a merge or close. Its description does not name a
+// reaction or an edited comment, so it can miss the +1 of Codex. A pending
+// condition has `wakesWatch: true` when the watch wakes the thread at the
+// latest when the condition stops being pending. A pull request with the
+// verdict `wait` has `wakesWatch: true` when one of its pending conditions
+// has it. `waitMode` is `watch` when every pull request with the verdict
+// `wait` has `wakesWatch: true`, `script` when another pull request has the
+// verdict `wait`, and null when no pull request has it.
+//
 // The script prints one JSON object to stdout. It exits with 0 when every
 // pull request was evaluated, with 1 when a query of a pull request failed,
 // and with 2 when the arguments are wrong. A timeout of `wait` is not an
@@ -283,8 +294,14 @@ export function evaluateCi(contexts, requiredNames) {
   const failing = summary.filter((c) => !c.ok)
   if (failing.length === 0) return pass(`${summary.length} required checks passed`, { required: summary })
   const detail = `required checks not passed: ${failing.map((c) => `${c.name} (${c.result})`).join(', ')}`
-  // Pending while no required check finished with a failure.
-  return failing.every((c) => !c.done) ? pending(detail, { required: summary }) : fail(detail, { required: summary })
+  // Pending while no required check finished with a failure. When every
+  // required check that did not pass is running, the PR watch wakes the
+  // thread when they finish. A required check that did not report can stay
+  // missing, for example when a path filter skips its workflow.
+  if (failing.every((c) => !c.done)) {
+    return pending(detail, { required: summary, wakesWatch: failing.every((c) => c.result === 'PENDING') })
+  }
+  return fail(detail, { required: summary })
 }
 
 export function evaluateConflict(mergeable, mergeStateStatus) {
@@ -311,6 +328,21 @@ export function verdictOf(pr, checks) {
   if (pr.baseRefName !== pr.defaultBranch) holds.push(`the base is ${pr.baseRefName}, not the default branch ${pr.defaultBranch}`)
   if (holds.length > 0) return { verdict: 'hold', reasons: holds }
   return { verdict: 'merge', reasons: [] }
+}
+
+// True when the PR watch wakes the thread at the latest when one of the
+// pending conditions stops being pending.
+export function wakesWatch(checks) {
+  return Object.values(checks ?? {}).some((c) => !c.ok && c.pending && c.wakesWatch === true)
+}
+
+// How to wait for the pull requests with the verdict `wait`: `watch` when the
+// PR watch wakes the thread for each of them, else `script`. null when no pull
+// request waits.
+export function waitModeOf(pullRequests) {
+  const waiting = pullRequests.filter((p) => p.verdict === 'wait')
+  if (waiting.length === 0) return null
+  return waiting.every((p) => p.wakesWatch === true) ? 'watch' : 'script'
 }
 
 // GH_REPO would make gh use another repository than the one in the URL.
@@ -454,6 +486,7 @@ async function evaluatePull(target, accepted) {
     conflict: evaluateConflict(pr.mergeable, pr.mergeStateStatus),
   }
   const result = { ...base, ...verdictOf(pr, checks), checks }
+  if (result.verdict === 'wait') result.wakesWatch = wakesWatch(checks)
   if (key) result.codspeedReview = { key, accepted: accepted.has(key), link: codspeed.link ?? null, ...codspeed.review }
   if (checks.codspeed.review) delete checks.codspeed.review
   return result
@@ -559,7 +592,9 @@ async function main(argv) {
   for (const p of pullRequests) (byVerdict[p.verdict] ??= []).push(p.url)
   const waited = args.command === 'wait' ? { waitedSeconds: Math.round((Date.now() - started) / 1000), timedOut } : {}
   console.log(JSON.stringify({
+    checkedAt: new Date().toISOString(),
     ...waited,
+    waitMode: waitModeOf(pullRequests),
     byVerdict,
     unmatchedAcceptKeys: [...args.accepted].filter((k) => !used.has(k)),
     pullRequests,

@@ -27,9 +27,9 @@ Do not ask for a confirmation again. When the human asks for a dry run, or
 only for a list, run the check one time and report. Do not merge, repair, or
 wait.
 
-Run the loop in this conversation. Wait only with the `wait` command of the
-script. Do not schedule a later run, start a background agent, or create an
-automation.
+Run the loop in this conversation. Wait only as [Wait](#wait) tells: with
+the PR watch of T3 Code, or with the `wait` command of the script. Do not
+schedule a later run, start a background agent, or create an automation.
 
 ## Find the pull requests of the thread
 
@@ -77,9 +77,10 @@ head commit has `pending: true`. Waiting can make it pass.
 - **conflict**: GitHub reports no merge conflict. When GitHub did not compute
   the merge state after a few tries, the condition is pending.
 
-The script prints one JSON object. `byVerdict` groups the URLs by verdict.
-Each item of `pullRequests` has `verdict`, `reasons`, `headSha`, and `checks`
-with `ok` and `detail` for each condition:
+The script prints one JSON object. `checkedAt` is the time of the check.
+`byVerdict` groups the URLs by verdict. `waitMode` tells how to
+[wait](#wait). Each item of `pullRequests` has `verdict`, `reasons`,
+`headSha`, and `checks` with `ok` and `detail` for each condition:
 
 | Verdict | Meaning | Action |
 | --- | --- | --- |
@@ -103,8 +104,8 @@ after the other, until no target is active:
 
 1. Run the check on the active targets. Add one `--accept-codspeed` option
    for each key that you accepted in this run. A key matches only the same
-   head commit and regressions, so an old key does no harm. After a wait, use
-   the output of the `wait` command as this check.
+   head commit and regressions, so an old key does no harm. After a wait with
+   the `wait` command, use its output as this check.
 2. Remove each target with the verdict `skip` (merged or closed) from the
    active targets.
 3. Do the [CodSpeed review](#review-the-codspeed-regressions), the
@@ -130,9 +131,9 @@ with the reason) when it cannot make progress:
 - **merge failure**: `$merge-pr` did not merge it in two rounds, at the same
   head commit, while its verdict was `merge`.
 - **error**: it has the verdict `error` in two rounds one after the other.
-- **wait timeout**: it had the verdict `wait`, at the same head commit, for a
-  total of 60 minutes of `wait` commands (add the `waitedSeconds` of the
-  outputs).
+- **wait timeout**: it has the verdict `wait`, and 60 minutes or more passed
+  from the `checkedAt` of the first check in this run that gave it the
+  verdict `wait` at the same head commit, to the `checkedAt` of this check.
 - **other repository**: it needs `$repair-pr`, but the current checkout
   belongs to another repository.
 
@@ -224,7 +225,41 @@ pull request, and stop the target.
 
 ## Wait
 
-Run the `wait` command with all active targets and the accepted keys:
+Wait for the bots and checks of all active targets. The check output tells
+how: `waitMode` is `watch` when the PR watch of T3 Code wakes the thread for
+each target with the verdict `wait`, and `script` when it does not.
+
+The PR watch (`watch_pull_request`) wakes the thread when a check fails,
+when the required checks pass, on a new comment or review, on a conflict, and
+on a merge or close. Its tool description does not name reactions or edited
+comments, so do not expect a wake for them. Thus the watch can miss the +1 of
+Codex after a review without findings. It also cannot see a required check
+that never reports. The
+script gives `wakesWatch: true` to a target with the verdict `wait` only when
+the watch wakes the thread at the latest when one of its pending conditions
+changes: every required check that did not pass is running.
+
+### Wait with the PR watch
+
+Use this in T3 Code (the `watch_pull_request` tool is available) when
+`waitMode` is `watch`:
+
+1. Call `watch_pull_request` with the URL and `until: "merged"` for each
+   active target that is open and that you did not watch in this run. The
+   watch stays on for the rest of the run. Do not call it again on a wake.
+2. End your turn with one short line that names the targets that wait and
+   their pending conditions. Do not report the results yet.
+3. When T3 Code wakes the thread, start the next round of the
+   [loop](#loop) with a check. A wake does not decide a verdict. If the next
+   message is from the human, answer it first, and continue the loop unless
+   the human stops it.
+
+The watch uses no GitHub queries of the agent and no tokens while it waits.
+
+### Wait with the script
+
+Use this outside T3 Code, and in T3 Code when `waitMode` is `script`. Run
+the `wait` command with all active targets and the accepted keys:
 
 ```sh
 node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait [--accept-codspeed <key>]... <PR_URL>...
@@ -236,8 +271,16 @@ target has the verdict `wait`, when a target gets the verdict `merge`,
 the output of `check`, with `waitedSeconds` and `timedOut`. Give the shell
 command a timeout that is longer than 540 seconds, for example 600 seconds.
 In an agent with a shorter command timeout, give a smaller `--timeout
-<seconds>`. Then start the next round. Do not wait in another way, for
-example with `sleep`.
+<seconds>`. Then start the next round.
+
+Do not wait in another way, for example with `sleep`, `gh pr checks
+--watch`, Monitor, or ScheduleWakeup.
+
+### End the watches
+
+When you stop a target, call `unwatch_pull_request` for it if you watched
+it. When the loop ends, call `unwatch_pull_request` for each target that you
+watched in this run and that is still open.
 
 ## Report
 

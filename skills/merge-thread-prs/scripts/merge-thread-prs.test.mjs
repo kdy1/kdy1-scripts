@@ -18,6 +18,8 @@ import {
   reportOf,
   verdictOf,
   waitDone,
+  waitModeOf,
+  wakesWatch,
 } from './merge-thread-prs.mjs'
 
 const HEAD = 'd8773a000f58cf40d5cbd88741873ef0711be90c'
@@ -163,6 +165,31 @@ test('ci: every required check must pass', () => {
   assert.equal(evaluateCi([check('test', 'FAILURE', true, 'COMPLETED', '2026-12-10T01:00:00Z'), check('test', 'SUCCESS', true, 'COMPLETED', '2026-12-10T02:00:00Z')], new Set()).ok, true)
   assert.equal(evaluateCi([{ __typename: 'StatusContext', context: 'ci/x', state: 'PENDING', isRequired: true }], new Set()).ok, false)
   assert.equal(evaluateCi([{ __typename: 'StatusContext', context: 'ci/x', state: 'SUCCESS', isRequired: true }], new Set()).ok, true)
+})
+
+test('ci: a pending condition wakes the PR watch only when every unfinished required check runs', () => {
+  const running = { __typename: 'CheckRun', name: 'test', status: 'IN_PROGRESS', conclusion: null, isRequired: true }
+  assert.equal(evaluateCi([running], new Set()).wakesWatch, true)
+  // A required check that did not report can stay missing.
+  assert.equal(evaluateCi([], new Set(['test'])).wakesWatch, false)
+  assert.equal(evaluateCi([running], new Set(['lint'])).wakesWatch, false)
+  // Not pending.
+  assert.equal(evaluateCi([{ ...running, status: 'COMPLETED', conclusion: 'FAILURE' }], new Set()).wakesWatch, undefined)
+})
+
+test('wakesWatch and waitModeOf', () => {
+  const ci = { ok: false, pending: true, wakesWatch: true, detail: 'running' }
+  const codex = { ok: false, pending: true, detail: 'no +1 yet' }
+  const ok = { ok: true, detail: '' }
+  assert.equal(wakesWatch({ codex: ok, ci }), true)
+  assert.equal(wakesWatch({ codex, ci }), true)
+  assert.equal(wakesWatch({ codex, ci: ok }), false)
+  assert.equal(wakesWatch(null), false)
+  const p = (verdict, wakes) => ({ verdict, wakesWatch: wakes })
+  assert.equal(waitModeOf([p('merge'), p('hold')]), null)
+  assert.equal(waitModeOf([p('wait', true), p('hold')]), 'watch')
+  assert.equal(waitModeOf([p('wait', true), p('wait', false)]), 'script')
+  assert.equal(waitModeOf([p('wait', false)]), 'script')
 })
 
 test('conflict: needs a computed, mergeable state', () => {

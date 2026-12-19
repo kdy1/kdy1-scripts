@@ -1,12 +1,12 @@
 """Offline checks on temporary directories only; cargo is never run and no real build dir is touched."""
 
 import argparse
-import fcntl
 import os
 from pathlib import Path
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import cargo_build_dirs as cbd
@@ -17,11 +17,30 @@ HOUR = base.HOUR
 TAG = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n"
 
 
+@contextmanager
+def hold_lock(path):
+    with path.open("r+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def mock_cwds(paths):
+    with patch.object(base, "process_cwds", return_value=paths), \
+            patch.object(cbd.WindowsCwds, "get", return_value=paths):
+        yield
+
+
 def touch_tree(path, age):
     stamp = time.time() - age
     for directory, dirs, files in os.walk(path):
         for name in dirs + files:
-            os.utime(os.path.join(directory, name), (stamp, stamp), follow_symlinks=False)
+            os.utime(os.path.join(directory, name), (stamp, stamp))
     os.utime(path, (stamp, stamp))
 
 
@@ -78,8 +97,9 @@ class Fixture(unittest.TestCase):
 
 class ConfigTest(unittest.TestCase):
     def test_template_must_end_with_workspace_hash(self):
-        self.assertEqual(cbd.root_from_template("/mnt/ram/cargo/{workspace-path-hash}"),
-                         Path("/mnt/ram/cargo"))
+        root = Path.cwd() / "ram" / "cargo"
+        self.assertEqual(cbd.root_from_template((root / cbd.PLACEHOLDER).as_posix()), root)
+        self.assertEqual(cbd.root_from_template(str(root / cbd.PLACEHOLDER)), root)
         self.assertIsNone(cbd.root_from_template("/mnt/ram/cargo"))
         self.assertIsNone(cbd.root_from_template("{workspace-root}/x/{workspace-path-hash}"))
         self.assertIsNone(cbd.root_from_template("rel/{workspace-path-hash}"))
@@ -87,11 +107,13 @@ class ConfigTest(unittest.TestCase):
 
     def test_reads_cargo_home_config_and_env_override(self):
         with tempfile.TemporaryDirectory() as home:
+            root = Path(home) / "cargo"
             Path(home, "config.toml").write_text(
-                '[build]\nbuild-dir = "/mnt/ram/cargo/{workspace-path-hash}"\n')
-            self.assertEqual(cbd.configured_root({"CARGO_HOME": home}), Path("/mnt/ram/cargo"))
-            env = {"CARGO_HOME": home, "CARGO_BUILD_BUILD_DIR": "/other/{workspace-path-hash}"}
-            self.assertEqual(cbd.configured_root(env), Path("/other"))
+                f"[build]\nbuild-dir = '{root / cbd.PLACEHOLDER}'\n")
+            self.assertEqual(cbd.configured_root({"CARGO_HOME": home}), root)
+            other = Path(home) / "other"
+            env = {"CARGO_HOME": home, "CARGO_BUILD_BUILD_DIR": str(other / cbd.PLACEHOLDER)}
+            self.assertEqual(cbd.configured_root(env), other)
             Path(home, "config.toml").write_text('[build]\ntarget-dir = "/x"\n')
             self.assertIsNone(cbd.configured_root({"CARGO_HOME": home}))
 
@@ -109,7 +131,13 @@ class LayoutTest(Fixture):
         (self.root / "dd").mkdir()
         (self.root / "dd" / "not-a-hash").mkdir()
         (self.root / "ee").mkdir()
-        (self.root / "ee" / "0123456789abcd").symlink_to(tagged)
+        link = self.root / "ee" / "0123456789abcd"
+        if os.name == "nt":
+            import subprocess
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(tagged)],
+                           check=True, capture_output=True)
+        else:
+            link.symlink_to(tagged, target_is_directory=True)
         found = cbd.build_dirs(self.root)
         self.assertEqual(found, [tagged, skeleton.parent.parent])
         self.assertNotIn(untagged, found)
@@ -117,9 +145,7 @@ class LayoutTest(Fixture):
     def test_lock_held_by_running_cargo(self):
         path = self.build_dir("aa0123456789abcd", 0)
         self.assertIsNone(cbd.locked(path))
-        with open(path / "debug" / ".cargo-build-lock") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            # flock locks belong to the open file description, so a second open sees the lock.
+        with hold_lock(path / "debug" / ".cargo-build-lock"):
             self.assertEqual(cbd.locked(path), path / "debug" / ".cargo-build-lock")
 
 
@@ -167,7 +193,7 @@ class WalkTest(Fixture):
 class CleanTest(Fixture):
     def run_clean(self, table, **overrides):
         metadata, _ = self.metadata_for(table)
-        with patch.object(base, "process_cwds", return_value=[]), \
+        with mock_cwds([]), \
                 patch.object(base, "AGENT_ROOTS", [str(self.home / "agent")]):
             return cbd.clean(args(root=str(self.root), search_root=[str(self.home)],
                                   **overrides), metadata)
@@ -198,8 +224,7 @@ class CleanTest(Fixture):
 
     def test_locked_build_dir_is_kept(self):
         orphan = self.build_dir("aa0123456789abcd", 2 * HOUR)
-        with open(orphan / "debug" / ".cargo-build-lock") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+        with hold_lock(orphan / "debug" / ".cargo-build-lock"):
             report = self.run_clean({})
         self.assertTrue(orphan.exists())
         self.assertEqual(report["skippedByReason"], {"locked": 1})
@@ -210,7 +235,7 @@ class CleanTest(Fixture):
         excluded = self.workspace("agent/excluded")
         excluded_dir = self.build_dir("ab0123456789abcd", 30 * HOUR)
         metadata, _ = self.metadata_for({busy: (busy_dir, []), excluded: (excluded_dir, [])})
-        with patch.object(base, "process_cwds", return_value=[busy / "crates"]), \
+        with mock_cwds([busy / "crates"]), \
                 patch.object(base, "AGENT_ROOTS", [str(self.home / "agent")]):
             report = cbd.clean(args(root=str(self.root), search_root=[str(self.home)],
                                     exclude=[str(excluded)]), metadata)
@@ -221,7 +246,7 @@ class CleanTest(Fixture):
     def test_unmapped_when_cargo_reports_no_build_directory(self):
         self.workspace("agent/wt")
         stale = self.build_dir("aa0123456789abcd", 30 * HOUR)
-        with patch.object(base, "process_cwds", return_value=[]):
+        with mock_cwds([]):
             report = cbd.clean(args(root=str(self.root), search_root=[str(self.home)]),
                                lambda d: {"packages": []})
         self.assertTrue(stale.exists())
@@ -232,6 +257,16 @@ class CleanTest(Fixture):
         self.assertTrue(report["configured"])
         self.assertEqual(report["actions"], [])
         self.assertIn("does not exist", cbd.summary(report))
+
+    @unittest.skipUnless(os.name == "nt", "Windows process enumeration")
+    def test_keeps_mapped_workspace_without_process_cwds(self):
+        workspace = self.workspace("agent/wt")
+        stale = self.build_dir("aa0123456789abcd", 8 * 24 * HOUR)
+        metadata, _ = self.metadata_for({workspace: (stale, [])})
+        with mock_cwds(None):
+            report = cbd.clean(args(root=str(self.root), search_root=[str(self.home)]), metadata)
+        self.assertTrue(stale.exists())
+        self.assertEqual(report["skippedByReason"], {"process": 1})
 
 
 if __name__ == "__main__":

@@ -93,6 +93,8 @@ python3 scripts/cargo_build_dirs.py run --json
 
 It usually takes less than a minute. Run it in the background and wait with `t3_background_wait` when that is available. Use `--dry-run` only when the human asks for a preview; it measures each candidate with `du` and deletes nothing.
 
+On Windows, the Cargo helper uses the Windows lock API and estimates dry-run sizes from file lengths. It uses `psutil` if available to check process working directories. Without `psutil`, it keeps build directories mapped to existing workspaces and reports why.
+
 Read the JSON report: `configured`, `root`, `totalBytes`, `initialUsedBytes`, `finalUsedBytes`, `freedBytes`, `actions` (`kind`, `workspace`, `idleHours`, `freedBytes`), `skippedByReason`, `scan` (`workspaces`, `metadataRuns`, `metadataFailures`), and `errors`. Exit code `0` means the cleanup is complete. Exit code `1` means that a deletion failed; report it and do not retry it with other commands or elevated privileges. If `configured` is `false`, report that no shared build-dir root is configured and continue.
 
 ## Archive old threads

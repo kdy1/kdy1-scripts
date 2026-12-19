@@ -13,22 +13,30 @@ directory with `cargo metadata`, then removes:
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 import disk_cleanup as base
 
 
 PLACEHOLDER = "{workspace-path-hash}"
 ORPHAN_IDLE_HOURS = 1
-SEARCH_ROOTS = ["~", "/tmp", "/private/tmp"]
+SEARCH_ROOTS = ["~", tempfile.gettempdir()] if os.name == "nt" else [
+    "~", "/tmp", "/private/tmp",
+]
 # Directories that hold no workspace of the user, or only vendored and test manifests.
 PRUNE_NAMES = {".git", ".hg", ".svn", "target", "node_modules", ".cargo", ".rustup", ".cache",
                ".npm", ".Trash", "Library"}
@@ -58,17 +66,28 @@ def parse_build_dir(text):
         if line.startswith("["):
             section = line.strip("[] ")
             continue
-        match = re.match(r'^(build\.)?build-dir\s*=\s*"([^"]*)"$', line)
+        match = re.match(r"""^(build\.)?build-dir\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')$""", line)
         if match and (match.group(1) or section == "build"):
-            return match.group(2)
+            value = match.group(2)
+            if value.startswith("'"):
+                return value[1:-1]
+            try:
+                return json.loads(value)
+            except ValueError:
+                return None
     return None
 
 
 def root_from_template(template):
     """Return the directory that holds per-workspace build directories, or None."""
-    if not template or not template.endswith("/" + PLACEHOLDER):
+    if not template:
         return None
-    prefix = os.path.expanduser(template[: -len(PLACEHOLDER) - 1])
+    if os.altsep:
+        template = template.replace(os.altsep, os.sep)
+    suffix = os.sep + PLACEHOLDER
+    if not template.endswith(suffix):
+        return None
+    prefix = os.path.expanduser(template[:-len(PLACEHOLDER)])
     if "{" in prefix or not os.path.isabs(prefix):
         return None
     return Path(prefix)
@@ -82,11 +101,22 @@ def configured_root(environ=None):
     cargo_home = Path(environ.get("CARGO_HOME") or os.path.expanduser("~/.cargo"))
     for name in ("config.toml", "config"):
         try:
-            text = (cargo_home / name).read_text()
+            text = (cargo_home / name).read_text(encoding="utf-8")
         except OSError:
             continue
         return root_from_template(parse_build_dir(text))
     return None
+
+
+def is_real_dir(path):
+    """Reject directory links and Windows junctions without following them."""
+    try:
+        info = path.stat(follow_symlinks=False) if isinstance(path, os.DirEntry) else path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and not (
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 def build_dirs(root):
@@ -101,7 +131,7 @@ def build_dirs(root):
     except OSError:
         return found
     for first in level1:
-        if not HASH_DIR.match(first.name) or not first.is_dir(follow_symlinks=False):
+        if not HASH_DIR.match(first.name) or not is_real_dir(first):
             continue
         try:
             level2 = list(os.scandir(first.path))
@@ -109,14 +139,14 @@ def build_dirs(root):
             continue
         for second in level2:
             path = Path(second.path)
-            if (HASH_SUBDIR.match(second.name) and second.is_dir(follow_symlinks=False)
+            if (HASH_SUBDIR.match(second.name) and is_real_dir(second)
                     and is_build_dir(path)):
                 found.append(path)
     return sorted(found)
 
 
 def is_build_dir(path):
-    if path.is_symlink() or not path.is_dir():
+    if not is_real_dir(path):
         return False
     try:
         tag = (path / "CACHEDIR.TAG").read_text(errors="replace")
@@ -134,7 +164,7 @@ def only_directories(path):
         except OSError:
             return False
         for entry in entries:
-            if not entry.is_dir(follow_symlinks=False):
+            if not is_real_dir(entry):
                 return False
             stack.append(entry.path)
     return True
@@ -156,16 +186,56 @@ def activity(path, depth=3):
                 continue
             for entry in entries:
                 newest = max(newest, base.mtime(Path(entry.path)))
-                if entry.is_dir(follow_symlinks=False):
+                if is_real_dir(entry):
                     following.append(Path(entry.path))
         level = following
     return newest
 
 
+def measure_windows(records):
+    """Estimate logical bytes without following directory links or junctions."""
+    for record in records:
+        size = 0
+        for directory, dirs, files in os.walk(record["path"]):
+            dirs[:] = [name for name in dirs if is_real_dir(Path(directory) / name)]
+            for name in files:
+                try:
+                    size += (Path(directory) / name).lstat().st_size
+                except OSError:
+                    continue
+        record["bytes"] = size
+
+
+def remove_build_dir(path):
+    if os.name != "nt":
+        return base.remove_tree(path)
+    try:
+        shutil.rmtree(path)
+    except OSError as error:
+        return False, str(error)
+    return True, None
+
+
+class WindowsCwds(base.FreshCwds):
+    """Read process working directories with psutil when it is available."""
+
+    def get(self):
+        try:
+            import psutil
+        except ImportError:
+            return None
+        if self.at is None or time.monotonic() - self.at > self.ttl:
+            self.value = [
+                Path(p.info["cwd"]) for p in psutil.process_iter(["cwd"]) if p.info["cwd"]
+            ]
+            self.at = time.monotonic()
+        return self.value
+
+
 def locked(path):
     """Return the lock file that a running cargo holds in the build directory, or None."""
     try:
-        profiles = [Path(e.path) for e in os.scandir(path) if e.is_dir(follow_symlinks=False)]
+        profiles = [Path(e.path) for e in os.scandir(path) if is_real_dir(e)]
     except OSError:
         return None
     for directory in [path, *profiles]:
@@ -173,11 +243,17 @@ def locked(path):
             lock = directory / name
             try:
                 fd = os.open(lock, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            except OSError:
+            except FileNotFoundError:
                 continue
+            except OSError:
+                return lock
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                if os.name == "nt":
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
             except OSError:
                 return lock
             finally:
@@ -203,10 +279,10 @@ def find_manifest_dirs(roots, prune_paths, checkout_depth=CHECKOUT_DEPTH):
         if root not in seen and root.is_dir():
             seen.add(root)
             stack.append((str(root), None))
-    prune = {str(p) for p in prune_paths}
+    prune = set(prune_paths)
     while stack:
         current, depth = stack.pop()
-        if current in prune:
+        if Path(current) in prune:
             continue
         try:
             entries = list(os.scandir(current))
@@ -225,11 +301,8 @@ def find_manifest_dirs(roots, prune_paths, checkout_depth=CHECKOUT_DEPTH):
         for entry in entries:
             if entry.name in PRUNE_NAMES or (manifest and not entry.name.startswith(".")):
                 continue
-            try:
-                if entry.is_dir(follow_symlinks=False):
-                    stack.append((entry.path, depth))
-            except OSError:
-                continue
+            if is_real_dir(entry):
+                stack.append((entry.path, depth))
     return sorted(set(found), key=lambda p: (len(p.parts), str(p)))
 
 
@@ -239,7 +312,7 @@ def run_metadata(directory):
     try:
         result = subprocess.run(
             ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"],
-            cwd=directory, capture_output=True, text=True, check=False,
+            cwd=directory, capture_output=True, encoding="utf-8", errors="replace", check=False,
             timeout=METADATA_TIMEOUT, env=env,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -308,6 +381,8 @@ def skip_reason(path, workspace, kind, limit, cwds, excludes, now):
     if lock:
         return f"locked {lock}", idle
     if workspace is not None:
+        if cwds is None:
+            return "process cwd unavailable (install psutil)", idle
         root = Path(workspace)
         for cwd in cwds:
             if base.is_within(cwd, root):
@@ -319,10 +394,11 @@ def skip_reason(path, workspace, kind, limit, cwds, excludes, now):
 
 
 def clean(args, metadata=run_metadata, now=None):
-    root = Path(args.root).resolve() if args.root else configured_root()
-    if root is None or not root.is_dir() or root.is_symlink():
+    root = base.expand(args.root) if args.root else configured_root()
+    if root is None or not is_real_dir(root):
         return {"configured": root is not None, "root": str(root) if root else None,
                 "actions": [], "skippedCount": 0, "skippedByReason": {}, "errors": []}
+    root = root.resolve()
     now = time.time() if now is None else now
     dirs = build_dirs(root)
     prune = [root, *(Path(p).resolve() for p in args.prune)]
@@ -331,14 +407,14 @@ def clean(args, metadata=run_metadata, now=None):
     manifests = find_manifest_dirs(args.search_root or SEARCH_ROOTS, prune)
     mapping, scan = workspace_map(manifests, metadata)
     mapped = mapping is not None
-    mapping = mapping or {}
+    mapping = {Path(path): workspace for path, workspace in (mapping or {}).items()}
     excludes = [base.expand(p).resolve() for p in args.exclude] + [Path.cwd().resolve()]
-    cwds = base.FreshCwds()
+    cwds = WindowsCwds() if os.name == "nt" else base.FreshCwds()
     usage = shutil.disk_usage(root)
     actions, skipped, errors = [], [], []
     candidates = []
     for path in dirs:
-        workspace = mapping.get(str(path))
+        workspace = mapping.get(path)
         kind, limit = threshold(workspace, args, mapped)
         reason, idle = skip_reason(path, workspace, kind, limit, cwds.get(), excludes, now)
         record = {"path": str(path), "kind": kind, "workspace": workspace, "idleHours": round(idle, 1)}
@@ -348,14 +424,15 @@ def clean(args, metadata=run_metadata, now=None):
             candidates.append((record, limit))
     candidates.sort(key=lambda item: -item[0]["idleHours"])
     if args.dry_run:
-        base.measure([record for record, _ in candidates])
+        measure = measure_windows if os.name == "nt" else base.measure
+        measure([record for record, _ in candidates])
     for record, limit in candidates:
         path = Path(record["path"])
         if args.dry_run:
             actions.append({**record, "status": "would-remove"})
             continue
         # A build can start between the scan and the deletion.
-        if not is_build_dir(path) or path.resolve().parent.parent != root:
+        if not is_real_dir(path.parent) or not is_build_dir(path) or path.resolve().parent.parent != root:
             skipped.append({**record, "reason": "failed safety re-check"})
             continue
         reason, _ = skip_reason(path, record["workspace"], record["kind"], limit, cwds.get(),
@@ -364,7 +441,7 @@ def clean(args, metadata=run_metadata, now=None):
             skipped.append({**record, "reason": f"became active: {reason}"})
             continue
         before = shutil.disk_usage(root).free
-        ok, error = base.remove_tree(path)
+        ok, error = remove_build_dir(path)
         freed = max(shutil.disk_usage(root).free - before, 0)
         actions.append({**record, "status": "removed" if ok else "failed", "freedBytes": freed})
         if not ok:

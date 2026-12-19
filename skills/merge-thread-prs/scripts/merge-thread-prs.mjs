@@ -62,6 +62,13 @@
 // `wait` has `wakesWatch: true`, `script` when another pull request has the
 // verdict `wait`, and null when no pull request has it.
 //
+// `repairBatch` lists the pull requests with the verdict `repair` that can be
+// repaired at the same time: at most one of each stack. A stack is a chain of
+// pull requests of the same repository in which the base branch of one is the
+// head branch of another. In each stack, the batch takes the lowest layer with
+// the verdict `repair`; `repairDeferred` lists the other layers, which the next
+// round checks again after the repair of the lower layer.
+//
 // A pull request with auto-merge has `autoMergeEnabled: true`. It gets
 // `disableAutoMerge: true` when GitHub could merge it without the conditions
 // that GitHub does not check: codex or codspeed does not pass (for example
@@ -379,6 +386,54 @@ export function waitModeOf(pullRequests) {
 // GH_REPO would make gh use another repository than the one in the URL.
 const { GH_REPO: _ignored, ...GH_ENV } = process.env
 
+export function repairBatchOf(pullRequests) {
+  const byHead = new Map()
+  for (const p of pullRequests) {
+    if (p.repo && p.headRefName) byHead.set(`${p.repo}#${p.headRefName}`, p)
+  }
+  const parentOf = (p) => (p.repo && p.baseRefName ? byHead.get(`${p.repo}#${p.baseRefName}`) : undefined)
+  // Union-find over the base links, so that every layer of a stack (also a
+  // malformed cyclic one) gets the same stack key.
+  const link = new Map(pullRequests.map((p) => [p, p]))
+  const rootOf = (p) => {
+    let cur = p
+    while (link.get(cur) !== cur) cur = link.get(cur)
+    return cur
+  }
+  for (const p of pullRequests) {
+    const parent = parentOf(p)
+    if (parent) {
+      const a = rootOf(p)
+      const b = rootOf(parent)
+      if (a !== b) link.set(a, b)
+    }
+  }
+  const depthOf = (p) => {
+    const seen = new Set([p])
+    let depth = 0
+    for (let parent = parentOf(p); parent && !seen.has(parent); parent = parentOf(parent)) {
+      seen.add(parent)
+      depth += 1
+    }
+    return depth
+  }
+  const chosen = new Map()
+  for (const p of pullRequests) {
+    if (p.verdict !== 'repair') continue
+    const root = rootOf(p)
+    const current = chosen.get(root)
+    if (!current || depthOf(p) < depthOf(current)) chosen.set(root, p)
+  }
+  const batch = new Set(chosen.values())
+  const repairBatch = []
+  const repairDeferred = []
+  for (const p of pullRequests) {
+    if (p.verdict !== 'repair') continue
+    ;(batch.has(p) ? repairBatch : repairDeferred).push(p.url)
+  }
+  return { repairBatch, repairDeferred }
+}
+
 async function gh(args) {
   try {
     const { stdout } = await execFileAsync('gh', args, { env: GH_ENV, maxBuffer: 256 * 1024 * 1024 })
@@ -644,6 +699,7 @@ async function main(argv) {
     ...waited,
     waitMode: waitModeOf(pullRequests),
     byVerdict,
+    ...repairBatchOf(pullRequests),
     unmatchedAcceptKeys: [...args.accepted].filter((k) => !used.has(k)),
     pullRequests,
   }, null, 2))

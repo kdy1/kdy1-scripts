@@ -1,0 +1,7 @@
+interface:
+  display_name: "Use Bot Account"
+  short_description: "Make git and gh in this thread use the gh-bot-auth GitHub App bot"
+  default_prompt: "Use $use-bot-account: from now on, make git and gh in this thread use the GitHub App bot account."
+
+policy:
+  allow_implicit_invocation: false

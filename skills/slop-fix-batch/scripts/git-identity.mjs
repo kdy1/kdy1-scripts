@@ -1,0 +1,1 @@
+export const gitIdentityPolicy = 'Never change `user.name`, `user.email`, or author or committer identity in any Git config file. Do not set, unset, or restore them with `git config` or file edits, even temporarily. Linked worktrees share repository configuration, including detached worktrees. Pass this rule to all nested workers, including repairs.';

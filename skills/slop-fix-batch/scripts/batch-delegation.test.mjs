@@ -260,12 +260,12 @@ function readJson(path) { return JSON.parse(readFileSync(path, 'utf8')); }
 
 for (const runtime of ['codex', 'claude-code']) test(`real local worktree, registration, integration and ready steps preserve stack/catalog guards (${runtime})`, () => scratch(dir => {
   const repo = join(dir, 'repo'); mkdirSync(repo); runCommand('git', ['init', '-b', 'main'], repo);
-  runCommand('git', ['config', 'user.email', 'test@example.invalid'], repo); runCommand('git', ['config', 'user.name', 'Test'], repo);
-  writeFileSync(join(repo, 'source.txt'), 'before\n'); runCommand('git', ['add', 'source.txt'], repo); runCommand('git', ['commit', '-m', 'base'], repo);
+  const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid'];
+  writeFileSync(join(repo, 'source.txt'), 'before\n'); runCommand('git', ['add', 'source.txt'], repo); runCommand('git', [...identity, 'commit', '-m', 'base'], repo);
   const baseSha = runCommand('git', ['rev-parse', 'HEAD'], repo), commonRoot = runCommand('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], repo);
   const worker = join(dir, 'worker'), integration = join(dir, 'integration');
   for (const path of [worker, integration]) prepareWorktree({ version: 1, mode: 'execution', checkout: repo, path, startSha: baseSha, commonRoot, owner: 'root', authorization: 'Local test only' });
-  writeFileSync(join(worker, 'source.txt'), 'after\n'); runCommand('git', ['add', 'source.txt'], worker); runCommand('git', ['commit', '-m', 'fix'], worker);
+  writeFileSync(join(worker, 'source.txt'), 'after\n'); runCommand('git', ['add', 'source.txt'], worker); runCommand('git', [...identity, 'commit', '-m', 'fix'], worker);
   const workerSha = runCommand('git', ['rev-parse', 'HEAD'], worker);
   let l = fixture(2); l.context.runtime = runtime; l.stacks.s0.baseSha = baseSha; l.stacks.s0.worktree = integration;
   const coord = fileURLToPath(new URL('../../repair-pr/scripts/stack-coordination.mjs', import.meta.url));
@@ -279,7 +279,7 @@ for (const runtime of ['codex', 'claude-code']) test(`real local worktree, regis
       if (args[1] === 'submit') return 'simulated submit';
       throw new Error('Unexpected mock command');
     }
-    return runCommand(file, args, cwd);
+    return runCommand(file, file === 'git' ? [...identity, ...args] : args, cwd);
   };
   assert.equal(runStep({ ...input, operationId: 'register', kind: 'register', expectedHead: baseSha }, { run }).complete, true);
   // Another stack's catalog is never released by this executor; proven contention is a no-op.
@@ -310,6 +310,7 @@ for (const runtime of ['codex', 'claude-code']) test(`real local worktree, regis
   // Update verified PR registration before ready; preserves construction token.
   assert.equal(runStep({ ...input, operationId: 'register-pr', kind: 'register', expectedHead: integrated.headSha }, { run }).complete, true);
   assert.equal(runStep({ ...input, operationId: 'ready', kind: 'ready', expectedHead: integrated.headSha }, { run }).complete, true);
+  assert.doesNotMatch(runCommand('git', ['config', '--local', '--list'], repo), /^(user|author|committer)\.(name|email)=/mi);
   l = readJson(ledgerPath); l = send(l, actor.g, [{ type: 'coordination', stackId: 's0', value: { phase: 'ready', evidence: 'Actual local registry ready' } }, { type: 'ready', stackId: 's0', detachedSha: integrated.headSha, evidence: 'Actual clean detached checkout' }, { type: 'assignment', value: { ...actor.a, status: 'finished', slots: 0, outcome: 'succeeded', evidence: 'Local fixture ready; GitHub simulated' } }]);
   assert.equal(l.stacks.s0.phase, 'ready'); assert.equal(readFileSync(join(integration, 'source.txt'), 'utf8'), 'after\n');
 }));

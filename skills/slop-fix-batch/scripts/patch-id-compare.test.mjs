@@ -6,13 +6,11 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { comparePatchIds, parseSide } from './patch-id-compare.mjs';
 
-function git(repo, ...args) { return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim(); }
+function git(repo, ...args) { return execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' }).trim(); }
 
 function fixture() {
   const repo = mkdtempSync(join(tmpdir(), 'patch-id-'));
   git(repo, 'init', '-q', '-b', 'main');
-  git(repo, 'config', 'user.email', 'test@example.com');
-  git(repo, 'config', 'user.name', 'Test');
   writeFileSync(join(repo, 'a.txt'), 'one\ntwo\nthree\n');
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base');
   return repo;

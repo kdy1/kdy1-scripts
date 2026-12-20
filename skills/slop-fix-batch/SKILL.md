@@ -41,6 +41,15 @@ Run the batch's GitHub work as a GitHub App bot when [`gh-bot-auth`](https://git
 - In a `gh-bot-auth` batch, every worker brief, including one that you write without `render-handoff.mjs`, starts with this rule: run `gh-bot-auth activate --repo <owner/repo>` as the first command, before any commit, push, or GitHub read or write; if it does not report `active: true`, stop and report the output. A commit made before activation has the human author.
 - In a `gh-bot-auth` batch, a worker whose activation fails is blocked. Do not work around it by letting the worker commit under the normal account while another actor pushes: a squash merge adds each commit author of the PR as a `Co-authored-by` trailer, so the human account stays in the merged commit. Before you push a branch, make sure that the bot authored each new commit.
 
+## Git identity
+
+The coordinator and all workers must leave Git identity settings unchanged. This applies to every account, checkout, resume, and nested job, including `$repair-pr`. Linked worktrees share repository configuration even when HEAD is detached.
+
+- Never set, add, replace, unset, or restore `user.name`, `user.email`, or the equivalent `author.*` and `committer.*` settings in any Git config file. This includes system, global, local, worktree and custom files. Never use `git config` or edit a file to change them, even temporarily.
+- In a bot batch, let the activated Git shim supply the identity for each command. A human name in `git config` is normal. Before creating commits, check `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. If either command fails or either identity differs from the expected bot, stop and report the blocker. Never override the bot identity.
+- For disposable test commits, pass any required identity to that command only with `git -c user.name=Test -c user.email=test@example.invalid commit ...`. Never use this to bypass bot activation or verification.
+- Include these rules in every worker brief. For a saved brief that lacks them, send them separately before the worker acts. Leave the saved dispatch record intact.
+
 ## Shared execution constraints
 
 Record `context.runtime` as `codex` or `claude-code`; an absent field in an old ledger means `codex`. Resume that runtime without switching workers. Keep this skill in the coordinator conversation without `context: fork`. Resolve installed dependency/reference paths when needed; attachment requirements follow runtime policy and GitHub verification always applies.

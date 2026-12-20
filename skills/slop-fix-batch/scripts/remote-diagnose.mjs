@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { gitIdentityPolicy } from './git-identity.mjs';
 import { absolute, check, cli, nonempty, object, readJson, save, version } from './helper-common.mjs';
 
 // Builds the self-contained brief for a read-only diagnostic job on a linked machine (see references/remote-workers.md,
@@ -53,6 +54,8 @@ export function buildDiagnoseMessage(input) {
     `READ-ONLY DIAGNOSTIC JOB (${input.role}) for pull request #${pr.number} of ${input.repository}.`,
     '',
     'You run on a linked machine. Do not edit the branch, do not commit to it, do not push, do not open or comment on pull requests or issues, and do not write to Linear. This machine has no GitHub write access and needs none. Use disposable resources only and remove every worktree and temporary file that you create. Run every command in `bash -lc`. The installed tools are under ~/.local and ~/.cargo; `jq` may be missing, so use python3 for JSON.',
+    '',
+    gitIdentityPolicy,
     '',
     'SETUP:',
     `1. cd ${input.checkoutPath}; git fetch origin ${pr.headBranch} ${baseBranch}`,

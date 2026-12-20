@@ -217,7 +217,14 @@ test('handoff asks each worker to register its gh-bot-auth thread only in a bot 
   const text = renderHandoff(withContext({ githubAccount: 'gh-bot-auth', humanLogin: 'human' }));
   assert.match(text, /## GitHub account\n\nThis batch uses the gh-bot-auth bot\. Run `gh-bot-auth activate --repo [\w.-]+\/[\w.-]+` as your first command/);
   assert.match(text, /use the human login `human` instead of `@me`/);
-  assert.doesNotMatch(renderHandoff(withContext({ githubAccount: 'normal' })), /gh-bot-auth/);
+  assert.match(text, /Unless it reports `active: true`, stop/);
+  assert.match(text, /git var GIT_AUTHOR_IDENT.*git var GIT_COMMITTER_IDENT.*stop and report/);
+  const normal = renderHandoff(withContext({ githubAccount: 'normal' }));
+  assert.doesNotMatch(normal, /gh-bot-auth/);
+  for (const message of [renderHandoff(i), normal, text]) {
+    assert.match(message, /Never change `user.name`, `user.email`.*any Git config file/);
+    assert.match(message, /even temporarily.*nested workers, including repairs/);
+  }
   assert.throws(() => renderHandoff(withContext({ githubAccount: 'other' })), /Unknown GitHub account mode/);
   assert.throws(() => renderHandoff(withContext({ githubAccount: 'gh-bot-auth', humanLogin: 'a b' })), /Invalid human login/);
 });
@@ -407,6 +414,8 @@ test('Claude prepare and START retain the same worker, checkout and SHA checks',
   const i = { version: 1, mode: 'execution', role: 'implementation', phase: 'prepare', ledger: l, assignment: a };
   const prepared = renderHandoff(i);
   assert.match(prepared, /Pass these fields to Agent/);
+  assert.match(prepared, /Never change `user.name`, `user.email`/);
+  assert.match(renderHandoff({ ...i, phase: 'start' }), /Never change `user.name`, `user.email`/);
   assert.doesNotMatch(prepared, /collaboration\.spawn_agent|fork_turns|reasoning_effort/);
   assert.deepEqual(JSON.parse(prepared.match(/```json\n([\s\S]*?)\n```/)[1]), workerSettings('implementation', 'claude-code'));
   assert.match(renderHandoff({ ...i, phase: 'start' }), /START only/);
@@ -501,13 +510,16 @@ test('building repair handoff requires idle work and published target; START che
   assert.throws(() => renderHandoff(input), /recorded published-member handoff/);
   const paused = apply(f.l, 'build-repair-start', f.start);
   assert.match(renderHandoff({ ...input, ledger: paused }), /Never merge/);
+  const botRepair = renderHandoff({ ...input, ledger: { ...paused, context: { ...paused.context, githubAccount: 'gh-bot-auth' } } });
+  assert.match(botRepair, /Never change `user.name`, `user.email`.*detached worktrees/);
+  assert.match(botRepair, /git var GIT_AUTHOR_IDENT.*git var GIT_COMMITTER_IDENT.*stop and report/);
   assert.throws(() => renderHandoff({ ...input, ledger: paused, assignment: { ...handoff, reservationToken: 'wrong' } }), /recorded published-member handoff/);
 });
 
 
 test('completed worker result is revalidated after parent repair and rewritten ancestry', () => scratch(dir => {
-  const git = (...args) => runCommand('git', args, dir);
-  git('init', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
+  const git = (...args) => runCommand('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], dir);
+  git('init', '-b', 'main');
   save(join(dir, 'base.json'), { value: 'base' }); git('add', '.'); git('commit', '-m', 'base');
   const base = git('rev-parse', 'HEAD');
   git('switch', '-c', 'parent'); save(join(dir, 'parent.json'), { value: 'old' }); git('add', '.'); git('commit', '-m', 'parent');

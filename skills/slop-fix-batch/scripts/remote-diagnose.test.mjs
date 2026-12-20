@@ -19,6 +19,7 @@ test('every role renders the read-only contract, its steps and a short return fo
     const message = buildDiagnoseMessage({ ...base, role, ...inputs[role] });
     assert.match(message, /READ-ONLY DIAGNOSTIC JOB/);
     assert.match(message, /do not push/);
+    assert.match(message, /Never change `user.name`, `user.email`.*any Git config file/);
     assert.match(message, /cd \/home\/agent\/projects\/r; git fetch origin kdy1\/fix-it main/);
     assert.match(message, /at most 25 lines/);
     assert.match(message, /VERDICT:/);

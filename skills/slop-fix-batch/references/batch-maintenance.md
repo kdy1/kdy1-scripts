@@ -170,6 +170,7 @@ A definitively rejected spawn or a known no-op may return build ownership with s
 
 Supply resolved values, not literal placeholders:
 
+- Include the [Git identity rules](../SKILL.md#git-identity) in the repair brief. Never let a repair worker change stored Git names or email addresses, even in its own detached worktree.
 - Exact PR URL and absolute installed `$repair-pr` skill/helper paths; instruct the child to read the skill before repair.
 - Assigned absolute worktree path, starting SHA, repository/host, and common-directory root.
 - Original human batch authorization, exact scope, explicit comment instructions/scope or none, and the batch validation constraints.

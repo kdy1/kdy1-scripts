@@ -28,6 +28,7 @@ test('the remote preamble pins the base SHA and the return contract', () => {
   const message = wrapRemoteMessage('Implement group.', { startSha: start, groupId: 'g1', repository: 'github.com/o/r' });
   assert.match(message, new RegExp(`exact commit ${start}`));
   assert.match(message, /slop-fix-result/);
+  assert.match(message, /Never change stored Git identity settings.*for that command only/);
   assert.match(message, /--- Handoff ---\nImplement group\./);
   assert.throws(() => wrapRemoteMessage('', { startSha: start, groupId: 'g1', repository: 'r' }), /message/);
 });

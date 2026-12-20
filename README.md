@@ -16,6 +16,7 @@ A collection of standalone [T3 Chat skills](./skills) for GitHub, product planni
 | `iterate-with-review` | Repeat `review-once` on a PR or local change, apply and commit valid findings that have a realistic trigger, reject defensive changes for states that cannot occur, and stop when a round finds no valid P0, P1, or P2 problem. |
 | `improve-agent-instructions` | On explicit invocation, audit a repository's `AGENTS.md` files and skills against the repository, its CI, and the agents' loading rules, and fix stale, missing, or misleading guidance in separate verified commits. |
 | `improve-skill-efficiency` | Use local T3 Chat session history and current API prices to make evidence-backed skill improvements while preserving quality and model settings. |
+| [`labor0`](./skills/labor0/SKILL.md) | On explicit invocation, run `use-bot-account`, `parallel-prs`, and `merge-thread-prs` in order. Install all three and their dependencies. The merge step covers all open PRs linked to the current thread. |
 | `list-good-prs` | List clean or unstable pull requests that were approved by the review bot. |
 | `main-qa` | Explicitly run parallel functional and usability QA with low-cost subagents (Sonnet on Claude, GPT-6 Luna `xhigh` on Codex, or a requested model) and report discovered problems through `$add-issue` on GitHub or Linear. |
 | `manage-stacked-prs` | Modify existing stacked PRs, fix necessary lower-layer causes, and restack and verify only affected upper layers. |

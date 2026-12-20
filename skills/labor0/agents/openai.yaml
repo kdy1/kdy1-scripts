@@ -1,0 +1,7 @@
+interface:
+  display_name: "labor0"
+  short_description: "Publish PRs as the bot and merge eligible thread PRs"
+  default_prompt: "Use $labor0 to publish this task as the bot and merge eligible PRs linked to this thread."
+
+policy:
+  allow_implicit_invocation: false

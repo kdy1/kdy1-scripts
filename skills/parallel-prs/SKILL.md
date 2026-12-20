@@ -1,6 +1,6 @@
 ---
 name: parallel-prs
-description: "Deliver a task's changes as appropriately split PRs: group dependent changes into stacked PRs with gh stack, split independent changes into standalone PRs on the base, and publish each PR through Create PR. Use only when a human writes $parallel-prs in their own message; never select it automatically."
+description: "Deliver a task's changes as appropriately split PRs: group dependent changes into stacked PRs with gh stack, split independent changes into standalone PRs on the base, and publish each PR through Create PR. Start only when a human explicitly invokes $parallel-prs, $labor0, or /labor0."
 disable-model-invocation: true
 ---
 
@@ -12,7 +12,9 @@ Use this skill alongside a task prompt so you do not have to repeat PR-splitting
 
 ## How this skill starts
 
-Start only when a human writes `$parallel-prs` in their own message, either together with a task or alone. Never select this skill automatically from task similarity. Loading, editing, reviewing, testing, or explaining this skill, a mention in issue or PR text, or a request from another skill or automation does not start it.
+Start only when a human directly invokes `$parallel-prs`, alone or with a task. A human's explicit `$labor0` or `/labor0` invocation counts as a direct request for this skill after `$use-bot-account` finishes.
+
+Never select this skill automatically from task similarity. Loading, editing, reviewing, testing, or explaining this skill, a mention in issue or PR text, or a request from any other skill or automation does not start it.
 
 ## Required skills and tools
 

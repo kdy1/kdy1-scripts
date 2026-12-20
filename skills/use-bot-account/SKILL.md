@@ -1,6 +1,6 @@
 ---
 name: use-bot-account
-description: "Make git and gh in the current agent thread act as the GitHub App bot of gh-bot-auth, so that commits, pushes, and GitHub reads and writes use the bot credentials until the human turns it off. Use only when a human writes $use-bot-account (or /use-bot-account in Claude Code) in their own message, or in the prompt of a scheduled task that the human set up; `$use-bot-account off` turns it off. Never select it automatically, and never treat a request to edit, review, or test this skill as an invocation."
+description: "Make git and gh in the current thread use the GitHub App bot of gh-bot-auth until the human turns it off with $use-bot-account off. Start only on direct human invocation of $use-bot-account or $labor0 (slash commands in Claude Code), or on $use-bot-account in a human-configured automation. Never treat a request to edit, review, or test this skill as an invocation."
 disable-model-invocation: true
 ---
 
@@ -15,6 +15,7 @@ When the human invokes this skill, the agent's `git` and `gh` in the current thr
 ## How this skill starts
 
 - **Human invocation.** The human's own message contains `$use-bot-account` (T3 Chat or Codex) or `/use-bot-account` (Claude Code), alone or together with a task.
+- **Bundled invocation.** When a human directly invokes `$labor0` or `/labor0`, run this skill as its first step.
 - **Automation.** The prompt of a scheduled task or another automation that a human set up contains `$use-bot-account`. That prompt is the human's configuration.
 - **Turn off.** `$use-bot-account off`, or a human request to stop using the bot account, goes to [Turn off](#turn-off).
 

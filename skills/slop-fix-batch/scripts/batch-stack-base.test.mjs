@@ -9,7 +9,7 @@ function git(checkout, ...args) { return runCommand('git', args, checkout); }
 function commit(checkout, name) {
   writeFileSync(join(checkout, `${name}.txt`), name);
   git(checkout, 'add', `${name}.txt`);
-  git(checkout, 'commit', '-m', name);
+  git(checkout, '-c', 'user.name=Batch Test', '-c', 'user.email=batch@example.test', 'commit', '-m', name);
   return git(checkout, 'rev-parse', 'HEAD');
 }
 function fixture(fn) {
@@ -20,15 +20,9 @@ function fixture(fn) {
     git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/main');
     runCommand('git', ['clone', remote, source], dir);
     git(source, 'switch', '-c', 'main');
-    for (const checkout of [source]) {
-      git(checkout, 'config', 'user.name', 'Batch Test');
-      git(checkout, 'config', 'user.email', 'batch@example.test');
-    }
     const initial = commit(source, 'initial');
     git(source, 'push', '-u', 'origin', 'main');
     runCommand('git', ['clone', remote, writer], dir);
-    git(writer, 'config', 'user.name', 'Batch Test');
-    git(writer, 'config', 'user.email', 'batch@example.test');
     return fn({ source, writer, initial });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

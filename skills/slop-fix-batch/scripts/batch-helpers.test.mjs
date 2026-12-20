@@ -506,8 +506,8 @@ test('building repair handoff requires idle work and published target; START che
 
 
 test('completed worker result is revalidated after parent repair and rewritten ancestry', () => scratch(dir => {
-  const git = (...args) => runCommand('git', args, dir);
-  git('init', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
+  const git = (...args) => runCommand('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], dir);
+  git('init', '-b', 'main');
   save(join(dir, 'base.json'), { value: 'base' }); git('add', '.'); git('commit', '-m', 'base');
   const base = git('rev-parse', 'HEAD');
   git('switch', '-c', 'parent'); save(join(dir, 'parent.json'), { value: 'old' }); git('add', '.'); git('commit', '-m', 'parent');

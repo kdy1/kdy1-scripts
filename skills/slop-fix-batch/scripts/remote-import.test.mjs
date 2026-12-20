@@ -8,14 +8,13 @@ import { importCommits } from './remote-import.mjs';
 import { patchId } from './patch-id-compare.mjs';
 
 const bot = { name: 'batch-bot[bot]', email: 'bot@users.noreply.github.com' };
-function git(repo, ...args) { return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim(); }
+function git(repo, ...args) { return execFileSync('git', ['-C', repo, '-c', 'user.name=Human', '-c', 'user.email=human@example.com', ...args], { encoding: 'utf8' }).trim(); }
 
 // A "remote" clone that holds human-authored work, and a coordinator repository that has only the starting commit.
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'remote-import-test-'));
   const remote = join(dir, 'remote'), coordinator = join(dir, 'coordinator');
   execFileSync('git', ['init', '-q', '-b', 'main', remote]);
-  for (const r of [remote]) { git(r, 'config', 'user.email', 'human@example.com'); git(r, 'config', 'user.name', 'Human'); }
   writeFileSync(join(remote, 'a.txt'), 'one\ntwo\n'); git(remote, 'add', '.'); git(remote, 'commit', '-qm', 'base');
   const startSha = git(remote, 'rev-parse', 'HEAD');
   execFileSync('git', ['clone', '-q', remote, coordinator]);
@@ -30,7 +29,9 @@ test('a format-patch mailbox is re-created with the coordinator identity and the
     const mailbox = join(f.dir, 'work.mbox');
     writeFileSync(mailbox, execFileSync('git', ['-C', f.remote, 'format-patch', '--binary', '--stdout', `${f.startSha}..${f.tip}`]));
     const expected = patchId(f.remote, f.tip, f.startSha).id;
+    const config = git(f.coordinator, 'config', '--local', '--list');
     const result = importCommits({ repo: f.coordinator, startSha: f.startSha, branch: 'kdy1/x-work', mailbox, identity: bot, expectPatchId: expected });
+    assert.equal(git(f.coordinator, 'config', '--local', '--list'), config);
     assert.equal(result.commits.length, 2);
     assert.equal(result.patchIdVerified, true);
     assert.equal(git(f.coordinator, 'rev-parse', `${result.finalSha}^{tree}`), git(f.remote, 'rev-parse', `${f.tip}^{tree}`));

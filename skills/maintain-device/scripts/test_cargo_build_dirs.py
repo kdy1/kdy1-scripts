@@ -117,6 +117,24 @@ class ConfigTest(unittest.TestCase):
             Path(home, "config.toml").write_text('[build]\ntarget-dir = "/x"\n')
             self.assertIsNone(cbd.configured_root({"CARGO_HOME": home}))
 
+    def test_expands_cargo_cache_home_to_cargo_home(self):
+        with tempfile.TemporaryDirectory() as home:
+            template = "{cargo-cache-home}/build/" + cbd.PLACEHOLDER
+            self.assertEqual(cbd.root_from_template(template, Path(home)), Path(home) / "build")
+            self.assertIsNone(cbd.root_from_template(template))
+            self.assertIsNone(cbd.root_from_template("{unknown}/build/" + cbd.PLACEHOLDER, Path(home)))
+            Path(home, "config.toml").write_text(f"[build]\nbuild-dir = '{template}'\n")
+            self.assertEqual(cbd.configured_root({"CARGO_HOME": home}), Path(home) / "build")
+
+    def test_cargo_cache_home_defaults_to_user_cargo_directory(self):
+        with tempfile.TemporaryDirectory() as user, \
+                patch.dict(os.environ, {"HOME": user, "USERPROFILE": user}):
+            cargo = Path(user) / ".cargo"
+            cargo.mkdir()
+            (cargo / "config.toml").write_text(
+                "[build]\nbuild-dir = '{cargo-cache-home}/build/{workspace-path-hash}'\n")
+            self.assertEqual(cbd.configured_root({}), cargo / "build")
+
     def test_parse_handles_dotted_key(self):
         self.assertEqual(cbd.parse_build_dir('build.build-dir = "/a/{workspace-path-hash}"\n'),
                          "/a/{workspace-path-hash}")

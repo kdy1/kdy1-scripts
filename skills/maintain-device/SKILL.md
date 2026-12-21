@@ -68,7 +68,7 @@ Cargo can keep its intermediate build files (deps, incremental cache, build scri
 
 ### Allowed scope
 
-The helper `scripts/cargo_build_dirs.py` reads the root from `CARGO_BUILD_BUILD_DIR` or `$CARGO_HOME/config.toml` (`~/.cargo/config.toml`). It does nothing when no template ends in `/{workspace-path-hash}`. It finds the Cargo workspaces under `$HOME` and `/tmp` and runs `cargo metadata --offline --no-deps` once per workspace to get each workspace's `build_directory`. It sets `RUSTUP_AUTO_INSTALL=0`, so a missing toolchain is never installed. Then it removes a build directory only if all of these are true:
+The helper `scripts/cargo_build_dirs.py` reads the root from `CARGO_BUILD_BUILD_DIR` or `$CARGO_HOME/config.toml` (`~/.cargo/config.toml`). A `{cargo-cache-home}` prefix expands to `$CARGO_HOME` (default `~/.cargo`), so `{cargo-cache-home}/build/{workspace-path-hash}` gives the root `~/.cargo/build`. It does nothing when no template ends in `/{workspace-path-hash}`, and when the prefix holds any other unexpanded `{...}` placeholder. It finds the Cargo workspaces under `$HOME` and `/tmp` and runs `cargo metadata --offline --no-deps` once per workspace to get each workspace's `build_directory`. It sets `RUSTUP_AUTO_INSTALL=0`, so a missing toolchain is never installed. Then it removes a build directory only if all of these are true:
 
 - It is a real directory at `<root>/<2 hex>/<14 hex>`, and it has Cargo's `CACHEDIR.TAG` or holds only empty directories.
 - Its last activity (the newest mtime of its top three levels) is at least as old as its threshold:

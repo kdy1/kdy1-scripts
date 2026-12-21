@@ -78,8 +78,14 @@ def parse_build_dir(text):
     return None
 
 
-def root_from_template(template):
-    """Return the directory that holds per-workspace build directories, or None."""
+CARGO_CACHE_HOME = "{cargo-cache-home}"
+
+
+def root_from_template(template, cargo_home=None):
+    """Return the directory that holds per-workspace build directories, or None.
+
+    `{cargo-cache-home}` expands to `cargo_home`, which Cargo sets to `$CARGO_HOME`.
+    """
     if not template:
         return None
     if os.altsep:
@@ -87,7 +93,12 @@ def root_from_template(template):
     suffix = os.sep + PLACEHOLDER
     if not template.endswith(suffix):
         return None
-    prefix = os.path.expanduser(template[:-len(PLACEHOLDER)])
+    prefix = template[:-len(PLACEHOLDER)]
+    if CARGO_CACHE_HOME in prefix:
+        if not cargo_home:
+            return None
+        prefix = prefix.replace(CARGO_CACHE_HOME, str(cargo_home))
+    prefix = os.path.expanduser(prefix)
     if "{" in prefix or not os.path.isabs(prefix):
         return None
     return Path(prefix)
@@ -96,15 +107,15 @@ def root_from_template(template):
 def configured_root(environ=None):
     """Read the user-level build-dir template from the environment or `$CARGO_HOME/config.toml`."""
     environ = os.environ if environ is None else environ
-    if environ.get("CARGO_BUILD_BUILD_DIR"):
-        return root_from_template(environ["CARGO_BUILD_BUILD_DIR"])
     cargo_home = Path(environ.get("CARGO_HOME") or os.path.expanduser("~/.cargo"))
+    if environ.get("CARGO_BUILD_BUILD_DIR"):
+        return root_from_template(environ["CARGO_BUILD_BUILD_DIR"], cargo_home)
     for name in ("config.toml", "config"):
         try:
             text = (cargo_home / name).read_text(encoding="utf-8")
         except OSError:
             continue
-        return root_from_template(parse_build_dir(text))
+        return root_from_template(parse_build_dir(text), cargo_home)
     return None
 
 

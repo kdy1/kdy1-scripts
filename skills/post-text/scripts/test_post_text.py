@@ -8,14 +8,14 @@ from post_text import check, digest, parse_target, prepare
 
 class PrepareTests(unittest.TestCase):
     def test_info_panel_is_on_top_and_names_harness_and_agent(self):
-        body = prepare("## Title\n\nBody text.\n", ["T3 Code"], ["Claude Opus 5.5 (claude-opus-5-5)"]).decode("utf-8")
+        body = prepare("## Title\n\nBody text.\n", ["T3 Code"], ["Claude Opus 5.6 (claude-opus-5-6)"]).decode("utf-8")
         self.assertEqual(
             body,
             "> [!NOTE]\n"
             "> This text was drafted with AI and posted after human approval.\n"
             ">\n"
             "> - Harness: T3 Code\n"
-            "> - AI agent: Claude Opus 5.5 (claude-opus-5-5)\n"
+            "> - AI agent: Claude Opus 5.6 (claude-opus-5-6)\n"
             "\n## Title\n\nBody text.\n",
         )
 

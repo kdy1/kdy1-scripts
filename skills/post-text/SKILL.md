@@ -52,7 +52,7 @@ For other pull request texts (for example an answer to a question or a status up
 
 ## Identify the harness and AI agents
 
-- Record the harness (for example `T3 Code`, `Claude Code`, `Codex CLI`) and every AI agent that actually contributed to the text, from reliable session metadata or execution records. For an AI agent, give the model name and identifier when known, for example `Claude Opus 5.5 (claude-opus-5-5)`.
+- Record the harness (for example `T3 Code`, `Claude Code`, `Codex CLI`) and every AI agent that actually contributed to the text, from reliable session metadata or execution records. For an AI agent, give the model name and identifier when known, for example `Claude Opus 5.6 (claude-opus-5-6)`.
 - Include subagents or other harnesses that contributed to the text, with enough context to associate each agent with its harness.
 - Do not use configured defaults or guesses. If a value is unknown, ask the human before approval. Do not post a placeholder.
 
@@ -64,7 +64,7 @@ Keep draft files out of the target repository. In a T3 Code worktree, use `.t3-t
 python3 <skill-dir>/scripts/post_text.py prepare \
   --text /absolute/path/text.md \
   --harness 'T3 Code' \
-  --agent 'Claude Opus 5.5 (claude-opus-5-5)' \
+  --agent 'Claude Opus 5.6 (claude-opus-5-6)' \
   --output /absolute/path/post.md
 ```
 
@@ -75,7 +75,7 @@ Repeat `--harness` or `--agent` for several values. The helper puts this info pa
 > This text was drafted with AI and posted after human approval.
 >
 > - Harness: T3 Code
-> - AI agent: Claude Opus 5.5 (claude-opus-5-5)
+> - AI agent: Claude Opus 5.6 (claude-opus-5-6)
 ```
 
 `--output` must be a new file. For a revision, write a new output file.
@@ -100,7 +100,7 @@ python3 <skill-dir>/scripts/post_text.py prepare-review \
   --comments /absolute/path/comments.json \
   --target <PR-URL> \
   --harness 'T3 Code' \
-  --agent 'Claude Opus 5.5 (claude-opus-5-5)' \
+  --agent 'Claude Opus 5.6 (claude-opus-5-6)' \
   --event COMMENT \
   --output /absolute/path/review.json
 ```

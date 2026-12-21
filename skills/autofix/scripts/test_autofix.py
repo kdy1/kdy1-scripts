@@ -103,11 +103,11 @@ class GateTests(unittest.TestCase):
 
     def test_attribution_lists_fixer_and_reviewers(self):
         self.clean_round()
-        footer = attribution("Claude Code", "claude-opus-5-5", "high", load(self.ledger))
-        self.assertEqual(footer, "<sub>Autofix — Harness: Claude Code; Model: claude-opus-5-5; "
+        footer = attribution("Claude Code", "claude-opus-5-6", "high", load(self.ledger))
+        self.assertEqual(footer, "<sub>Autofix — Harness: Claude Code; Model: claude-opus-5-6; "
                                  "Reasoning effort: high; Review: Iterate with Review, 1 round; "
                                  "Reviewers: codex/gpt-6.3-astra, codex/gpt-6.2-sol, "
-                                 "claudeAgent/claude-opus-5-5, claudeAgent/claude-sonnet-5-5</sub>")
+                                 "claudeAgent/claude-opus-5-6, claudeAgent/claude-sonnet-5-6</sub>")
         self.assertEqual(attribution("", "<x>"), "<sub>Autofix — Harness: unknown; Model: &lt;x&gt;</sub>")
 
 

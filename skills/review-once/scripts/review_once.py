@@ -18,8 +18,8 @@ from pathlib import Path
 REVIEWERS = (
     ("astra", "codex", "gpt-6.3-astra"),
     ("sol", "codex", "gpt-6.2-sol"),
-    ("opus", "claudeAgent", "claude-opus-5-5"),
-    ("sonnet", "claudeAgent", "claude-sonnet-5-5"),
+    ("opus", "claudeAgent", "claude-opus-5-6"),
+    ("sonnet", "claudeAgent", "claude-sonnet-5-6"),
 )
 # Default options per reviewer; explicit user settings override them.
 DEFAULT_OPTIONS = {

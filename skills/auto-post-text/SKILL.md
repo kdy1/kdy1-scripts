@@ -36,7 +36,7 @@ Post only the text and destination that the start authorizes. Do not edit or del
 
 - `--workflow`: the name of the automatic workflow, for example `Auto Review PR`. For a direct `$auto-post-text` invocation, use `Auto Post Text`.
 - `--harness`: the harness that ran the work, for example `T3 Code`. Repeat it for subagents that ran in another harness.
-- `--agent`: every AI agent that contributed to the text, with its role when there are several, for example `coordinator: Claude Opus 5.5 (claude-opus-5-5)` and `reviewer: codex/gpt-6.3-astra`.
+- `--agent`: every AI agent that contributed to the text, with its role when there are several, for example `coordinator: Claude Opus 5.6 (claude-opus-5-6)` and `reviewer: codex/gpt-6.3-astra`.
 - Take the values from trusted runtime or session metadata, and from the delegation records of subagents. Do not use configured defaults or guesses. Write `unknown` for a value that you cannot establish; do not stop the automatic run to ask.
 
 The helper puts this panel at the top:
@@ -47,7 +47,7 @@ The helper puts this panel at the top:
 >
 > - Workflow: Auto Review PR
 > - Harness: T3 Code
-> - AI agents: coordinator: Claude Opus 5.5 (claude-opus-5-5), reviewer: codex/gpt-6.3-astra
+> - AI agents: coordinator: Claude Opus 5.6 (claude-opus-5-6), reviewer: codex/gpt-6.3-astra
 ```
 
 ## Post
@@ -64,7 +64,7 @@ python3 <skill-dir>/scripts/auto_post_text.py post \
   --target <issue-or-PR-URL> \
   --workflow 'Auto Post Text' \
   --harness 'T3 Code' \
-  --agent 'Claude Opus 5.5 (claude-opus-5-5)' \
+  --agent 'Claude Opus 5.6 (claude-opus-5-6)' \
   --output /absolute/path/post.md
 ```
 
@@ -89,7 +89,7 @@ python3 <skill-dir>/scripts/auto_post_text.py post-review \
   --event COMMENT \
   --workflow 'Auto Review PR' \
   --harness 'T3 Code' \
-  --agent 'coordinator: Claude Opus 5.5 (claude-opus-5-5)' \
+  --agent 'coordinator: Claude Opus 5.6 (claude-opus-5-6)' \
   --output /absolute/path/review.json
 ```
 

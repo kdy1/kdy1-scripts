@@ -19,7 +19,7 @@ The same transport accepts other tool names and one serialized JSON argument. Us
 Apply this rule to every MainQA subagent: QA workers, reassignments, continuations, issue-reporting coordinators, and `$add-issue` investigators and recorders.
 
 1. If the human specified a model, provider, or reasoning level for subagents, use exactly that. Verify the exact ID and option values from the catalog.
-2. Otherwise, use the low-cost default for the coordinator's session provider (`inheritedProviderInstanceId` and its `driverKind`): `claude-sonnet-5-5` with the catalog's default options on Claude, and `gpt-6-luna` with `reasoningEffort: xhigh` on Codex. Do not inherit the session model itself: a Claude session on Opus still runs Sonnet subagents. A session on another provider has no default; ask the human for a subagent model.
+2. Otherwise, use the low-cost default for the coordinator's session provider (`inheritedProviderInstanceId` and its `driverKind`): `claude-haiku-5-5` with the catalog's default options on Claude, and `gpt-6-luna` with `reasoningEffort: xhigh` on Codex. Do not inherit the session model itself: a Claude session on Opus still runs Haiku subagents. A session on another provider has no default; ask the human for a subagent model.
 3. Do not select any other model. The session model, a connected provider, an available catalog entry, a model-pinned native agent type (for example a proxy-routed `ocx-*` agent), a configured default subagent model, a skill default, cost, speed, or diversity is not a reason to use a different model.
 4. If the selected target is unavailable or the session provider cannot be established, report the affected work as blocked. Do not substitute another model or run QA as a single agent.
 

@@ -2,7 +2,7 @@
 """Select the MainQA subagent target from a saved T3 capabilities response.
 
 Without --model, the target is the low-cost default model for the coordinator's
-session provider: claude-sonnet-5-5 on Claude, gpt-6-luna with xhigh reasoning on
+session provider: claude-haiku-5-5 on Claude, gpt-6-luna with xhigh reasoning on
 Codex. The session model itself (for example Opus) is never inherited. With
 --model, the target is that human-specified model. --option overrides or adds a
 human-specified option.
@@ -15,7 +15,7 @@ from pathlib import Path
 
 # Default subagent model and options per driver kind of the session provider.
 DEFAULTS = {
-    "claudeAgent": ("claude-sonnet-5-5", {}),
+    "claudeAgent": ("claude-haiku-5-5", {}),
     "codex": ("gpt-6-luna", {"reasoningEffort": "xhigh"}),
 }
 

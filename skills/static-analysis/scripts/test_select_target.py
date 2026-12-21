@@ -10,7 +10,7 @@ select = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(select)
 
 
-def catalog(inherited="claudeAgent", model="claude-opus-5-5", **changes):
+def catalog(inherited="claudeAgent", model="claude-opus-5-6", **changes):
     record = {
         "inheritedProviderInstanceId": inherited,
         "inheritedModel": model,
@@ -26,7 +26,7 @@ def catalog(inherited="claudeAgent", model="claude-opus-5-5", **changes):
                  {"id": "fastMode", "values": [False, True]}]}]},
             {"providerInstanceId": "claudeAgent", "driverKind": "claudeAgent",
              "canRunChildTask": True, "canRunCrossProviderChildTask": True,
-             "models": [{"id": "claude-opus-5-5", "options": [
+             "models": [{"id": "claude-opus-5-6", "options": [
                  {"id": "effort", "values": ["low", "high", "xhigh", "max"]},
                  {"id": "fastMode", "values": [False, True]}]}]},
             {"providerInstanceId": "grok", "driverKind": "grok", "canRunChildTask": True,
@@ -42,7 +42,7 @@ def catalog(inherited="claudeAgent", model="claude-opus-5-5", **changes):
 class SelectTargetTest(unittest.TestCase):
     def test_claude_session_uses_session_model_and_options(self):
         self.assertEqual(select.select_target(catalog()), {
-            "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5",
+            "providerInstanceId": "claudeAgent", "model": "claude-opus-5-6",
             "options": {"effort": "max"}})
 
     def test_codex_session_uses_session_model_and_options(self):
@@ -70,13 +70,13 @@ class SelectTargetTest(unittest.TestCase):
         self.assertEqual(target["options"], {"effort": "max", "fastMode": True})
 
     def test_requested_model_gets_high_effort_and_not_session_options(self):
-        target = select.select_target(catalog(), "claude-opus-5-5")
+        target = select.select_target(catalog(), "claude-opus-5-6")
         self.assertEqual(target, {"providerInstanceId": "claudeAgent",
-                                  "model": "claude-opus-5-5",
+                                  "model": "claude-opus-5-6",
                                   "options": {"effort": "high"}})
 
     def test_requested_effort_overrides_high_for_requested_model(self):
-        target = select.select_target(catalog(), "claude-opus-5-5",
+        target = select.select_target(catalog(), "claude-opus-5-6",
                                       requested_options={"effort": "xhigh"})
         self.assertEqual(target["options"], {"effort": "xhigh"})
 
@@ -109,7 +109,7 @@ class SelectTargetTest(unittest.TestCase):
 
     def test_requested_provider_uses_session_model(self):
         target = select.select_target(catalog(), provider_id="claudeAgent")
-        self.assertEqual(target["model"], "claude-opus-5-5")
+        self.assertEqual(target["model"], "claude-opus-5-6")
 
     def test_missing_session_provider_uses_eligible_provider(self):
         response = catalog(None, "gpt-6.2-sol",

@@ -16,7 +16,7 @@ def pull(sha, author="author"):
 
 class PrepareTests(unittest.TestCase):
     def test_panel_says_the_text_was_posted_without_human_review(self):
-        body = prepare("Body.", ["T3 Code"], ["Claude Opus 5.5 (claude-opus-5-5)"], "Auto Review PR").decode()
+        body = prepare("Body.", ["T3 Code"], ["Claude Opus 5.6 (claude-opus-5-6)"], "Auto Review PR").decode()
         self.assertEqual(
             body,
             "> [!NOTE]\n"
@@ -24,7 +24,7 @@ class PrepareTests(unittest.TestCase):
             ">\n"
             "> - Workflow: Auto Review PR\n"
             "> - Harness: T3 Code\n"
-            "> - AI agent: Claude Opus 5.5 (claude-opus-5-5)\n"
+            "> - AI agent: Claude Opus 5.6 (claude-opus-5-6)\n"
             "\nBody.\n",
         )
         self.assertIn("fully automatically", AUTOMATED)

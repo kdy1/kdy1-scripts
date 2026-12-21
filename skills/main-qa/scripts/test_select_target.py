@@ -13,7 +13,7 @@ spec.loader.exec_module(select)
 def catalog(inherited="claudeAgent", **changes):
     record = {
         "inheritedProviderInstanceId": inherited,
-        "inheritedModel": "claude-opus-5-5",
+        "inheritedModel": "claude-opus-5-6",
         "inheritedOptions": [{"id": "effort", "value": "max"}],
         "features": {"appOwnedSubagents": True},
         "providers": [
@@ -23,9 +23,9 @@ def catalog(inherited="claudeAgent", **changes):
                  {"id": "reasoningEffort", "values": ["low", "high", "xhigh"]}]}]},
             {"providerInstanceId": "claudeAgent", "driverKind": "claudeAgent",
              "canRunChildTask": True, "canRunCrossProviderChildTask": True,
-             "models": [{"id": "claude-opus-5-5", "options": [
+             "models": [{"id": "claude-opus-5-6", "options": [
                  {"id": "effort", "values": ["low", "high", "xhigh", "max"]}]},
-                        {"id": "claude-sonnet-5-5"},
+                        {"id": "claude-sonnet-5-6"},
                         {"id": "claude-haiku-5-5", "options": [
                  {"id": "effort", "values": ["low", "high", "xhigh"]},
                  {"id": "ultracode", "values": [False, True]}]}]},
@@ -45,8 +45,8 @@ class SelectTargetTest(unittest.TestCase):
             "providerInstanceId": "claudeAgent", "model": "claude-haiku-5-5"})
 
     def test_explicit_sonnet_overrides_haiku(self):
-        self.assertEqual(select.select_target(catalog(), "claude-sonnet-5-5"), {
-            "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5"})
+        self.assertEqual(select.select_target(catalog(), "claude-sonnet-5-6"), {
+            "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-6"})
 
     def test_codex_session_uses_luna_xhigh(self):
         response = {"structuredContent": catalog("codex")}
@@ -63,9 +63,9 @@ class SelectTargetTest(unittest.TestCase):
         self.assertIs(target["options"]["ultracode"], True)
 
     def test_requested_session_model(self):
-        target = select.select_target(catalog(), "claude-opus-5-5")
+        target = select.select_target(catalog(), "claude-opus-5-6")
         self.assertEqual(target, {"providerInstanceId": "claudeAgent",
-                                  "model": "claude-opus-5-5"})
+                                  "model": "claude-opus-5-6"})
 
     def test_rejects_session_without_default(self):
         with self.assertRaisesRegex(ValueError, "No default"):

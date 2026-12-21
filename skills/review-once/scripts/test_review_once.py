@@ -18,7 +18,7 @@ def catalog(drop=None, values_shape=True):
         return {"id": model_id, "options": options}
 
     codex = [model("gpt-6.3-astra", "reasoningEffort"), model("gpt-6.2-sol", "reasoningEffort")]
-    claude = [model("claude-opus-5-5", "effort"), model("claude-sonnet-5-5", "effort")]
+    claude = [model("claude-opus-5-6", "effort"), model("claude-sonnet-5-6", "effort")]
     providers = [
         {"providerInstanceId": "codex", "canRunChildTask": True,
          "canRunCrossProviderChildTask": True,
@@ -50,7 +50,7 @@ class TargetTests(unittest.TestCase):
     def test_missing_default_effort_blocks(self):
         data = catalog()
         data["providers"][1]["models"][1]["options"] = []
-        with self.assertRaisesRegex(ValueError, "sonnet: claude-sonnet-5-5 does not support effort=high"):
+        with self.assertRaisesRegex(ValueError, "sonnet: claude-sonnet-5-6 does not support effort=high"):
             select_targets(data)
 
     def test_accepts_structured_content_and_legacy_option_shape(self):
@@ -60,7 +60,7 @@ class TargetTests(unittest.TestCase):
 
     def test_missing_model_or_unsupported_setting_blocks(self):
         with self.assertRaisesRegex(ValueError, "sonnet"):
-            select_targets(catalog(drop="claude-sonnet-5-5"))
+            select_targets(catalog(drop="claude-sonnet-5-6"))
         with self.assertRaisesRegex(ValueError, "does not support"):
             select_targets(catalog(), parse_settings(["opus:effort=ultra"]))
 

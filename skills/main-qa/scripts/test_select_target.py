@@ -25,9 +25,10 @@ def catalog(inherited="claudeAgent", **changes):
              "canRunChildTask": True, "canRunCrossProviderChildTask": True,
              "models": [{"id": "claude-opus-5-5", "options": [
                  {"id": "effort", "values": ["low", "high", "xhigh", "max"]}]},
-                        {"id": "claude-sonnet-5-5", "options": [
+                        {"id": "claude-sonnet-5-5"},
+                        {"id": "claude-haiku-5-5", "options": [
                  {"id": "effort", "values": ["low", "high", "xhigh"]},
-                 {"id": "fastMode", "values": [False, True]}]}]},
+                 {"id": "ultracode", "values": [False, True]}]}]},
             {"providerInstanceId": "grok", "driverKind": "grok", "canRunChildTask": True,
              "models": [{"id": "grok-4.7"}]},
             {"providerInstanceId": "cursor", "driverKind": "cursor",
@@ -39,8 +40,12 @@ def catalog(inherited="claudeAgent", **changes):
 
 
 class SelectTargetTest(unittest.TestCase):
-    def test_claude_session_uses_sonnet_not_session_model(self):
+    def test_claude_session_uses_haiku_not_session_model(self):
         self.assertEqual(select.select_target(catalog()), {
+            "providerInstanceId": "claudeAgent", "model": "claude-haiku-5-5"})
+
+    def test_explicit_sonnet_overrides_haiku(self):
+        self.assertEqual(select.select_target(catalog(), "claude-sonnet-5-5"), {
             "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5"})
 
     def test_codex_session_uses_luna_xhigh(self):
@@ -54,8 +59,8 @@ class SelectTargetTest(unittest.TestCase):
         self.assertEqual(target["options"], {"effort": "xhigh"})
 
     def test_boolean_option_uses_catalog_value(self):
-        target = select.select_target(catalog(), requested_options={"fastMode": "true"})
-        self.assertIs(target["options"]["fastMode"], True)
+        target = select.select_target(catalog(), requested_options={"ultracode": "true"})
+        self.assertIs(target["options"]["ultracode"], True)
 
     def test_requested_session_model(self):
         target = select.select_target(catalog(), "claude-opus-5-5")
@@ -69,7 +74,7 @@ class SelectTargetTest(unittest.TestCase):
     def test_rejects_unlisted_default_model(self):
         response = catalog()
         response["providers"][1]["models"].pop()
-        with self.assertRaisesRegex(ValueError, "search="):
+        with self.assertRaisesRegex(ValueError, "does not list claude-haiku-5-5"):
             select.select_target(response)
 
     def test_requested_cross_provider_model(self):

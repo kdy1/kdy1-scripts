@@ -1,0 +1,4 @@
+interface:
+  display_name: "Debate"
+  short_description: "Independent models debate a question and report their opinions"
+  default_prompt: "Use $debate. <주제나 질문>을 독립적인 model:cursor/grok-4.7 model:antigravity/gemini-4-neon model:antigravity/gemini-4-carbon model:antigravity/gemini-helium model:codex/gpt-6.3-astra model:codex/gpt-6.2-sol model:claudeAgent/claude-sonnet-5-6 model:claudeAgent/claude-opus-5-6 model:claudeAgent/claude-opus-5-5 서브에이전트들이 토론하게 하고 의견을 모아줘"

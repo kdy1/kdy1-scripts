@@ -70,7 +70,8 @@ request that makes it green. They cannot pass without it.
 
 Changes to one lockfile conflict with each other. Put unused dependencies and
 duplicate versions of the same lockfile in one stack, not in parallel pull
-requests.
+requests. The code tasks can change the same file: then stack them in the
+order of the table, with a file split on top.
 
 ## Tasks
 
@@ -87,6 +88,7 @@ file: it has the conditions and the proof that a change needs.
 | [Renovate pull requests](references/dependencies.md#renovate-pull-requests) | `renovate` |
 | [Dead code and unused dependencies](references/code.md#dead-code-and-unused-dependencies) | tools of the repository |
 | [Duplicate dependency versions](references/dependencies.md#duplicate-dependency-versions) | `versions` |
+| [Large files](references/code.md#large-files) | `large-files` |
 | [Meaningless tests](references/tests.md#meaningless-tests) | tools of the repository |
 
 `<SKILL_DIR>` is the absolute path of this skill's directory. The helper

@@ -16,7 +16,7 @@ A collection of standalone [T3 Chat skills](./skills) for GitHub, product planni
 | `iterate-with-review` | Repeat `review-once` on a PR or local change, apply and commit valid findings that have a realistic trigger, reject defensive changes for states that cannot occur, and stop when a round finds no valid P0, P1, or P2 problem. |
 | `improve-agent-instructions` | On explicit invocation, audit a repository's `AGENTS.md` files and skills against the repository, its CI, and the agents' loading rules, and fix stale, missing, or misleading guidance in separate verified commits. |
 | `improve-skill-efficiency` | Use local T3 Chat session history and current API prices to make evidence-backed skill improvements while preserving quality and model settings. |
-| [`labor0`](./skills/labor0/SKILL.md) | On explicit invocation, run `use-bot-account`, `parallel-prs`, and `merge-thread-prs` in order. Install all three and their dependencies. The merge step covers all open PRs linked to the current thread. |
+| [`labor0`](./skills/labor0/SKILL.md) | On explicit invocation, run `use-bot-account`, `parallel-prs`, and `merge-thread-prs` in order. Install all three and their dependencies. The merge step covers all open PRs linked to the current thread. In a scheduled task or automation that a human set up, the prompt counts as the invocation, so each run merges without a human. |
 | `list-good-prs` | List clean or unstable pull requests that were approved by the review bot. |
 | `main-qa` | Explicitly run parallel functional and usability QA with low-cost subagents (Haiku on Claude, GPT-6 Luna `xhigh` on Codex, or a requested model) and report discovered problems through `$add-issue` on GitHub or Linear. |
 | `manage-stacked-prs` | Modify existing stacked PRs, fix necessary lower-layer causes, and restack and verify only affected upper layers. |
@@ -259,7 +259,7 @@ To maintain a repository as the bot, and merge the eligible results, invoke:
 $labor0 $maintain-repository
 ```
 
-Without `$labor0`, `maintain-repository` publishes its pull requests and does not merge them. In a scheduled task, `labor0` does not start, so use `$use-bot-account $maintain-repository`: it publishes the pull requests, and a later run continues the open ones. In both cases it can close issues that are resolved or duplicates, after it posts the evidence. Name one or more of its tasks to run only those, for example `$labor0 $maintain-repository flaky CI`. It removes a test only with a proof that the test cannot fail and has no repair value, duplicates another test at the same level, checks only a mock or a constant, or tests a removed feature.
+Without `$labor0`, `maintain-repository` publishes its pull requests and does not merge them. The same prompt works in a scheduled task that you set up: each run then merges the eligible pull requests without a human, and a later run continues the open ones. To merge them yourself, use `$use-bot-account $maintain-repository` instead. In both cases it can close issues that are resolved or duplicates, after it posts the evidence. Name one or more of its tasks to run only those, for example `$labor0 $maintain-repository flaky CI`. It removes a test only with a proof that the test cannot fail and has no repair value, duplicates another test at the same level, checks only a mock or a constant, or tests a removed feature.
 
 To run MainQA against an existing app server, explicitly invoke:
 

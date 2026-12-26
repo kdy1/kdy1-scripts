@@ -46,12 +46,11 @@ to all others:
 - **Do not ask and do not wait for an answer.** Choose the safe default of this
   skill. When a change needs a decision of the human, leave it out, put it in the
   report, and continue with the other work.
-- **If `$labor0` or one of its skills does not accept an automation**, do not
-  bypass it and do not merge in another way. Do the run without it, as
-  [below](#use-with-labor0), and report this. Use the bot account only through
-  `$use-bot-account`, when the prompt names it. If the prompt asks for the bot and
-  its activation fails, stop before the first write: do not use the account of
-  the human.
+- **Merge only through `$labor0` or `$merge-thread-prs`**, when the prompt names
+  one of them. If its conditions stop a pull request, do not merge it in another
+  way. A later run continues it.
+- **If the prompt asks for the bot account and its activation fails**, stop
+  before the first write. Do not use the account of the human.
 - **Do not flood the repository.** Finish the pull requests of
   [earlier runs](#earlier-runs) before you make new ones.
 - **A quiet run is normal.** If there is nothing to do, report this in one line.

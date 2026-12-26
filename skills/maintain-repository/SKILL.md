@@ -313,5 +313,5 @@ Say what you did not check, for example a period that `ci-history` marks as
 After you change a helper, run its tests:
 
 ```sh
-node --test <SKILL_DIR>/scripts/*.test.mjs
+node --test <SKILL_DIR>/scripts/*.test.mjs <SKILL_DIR>/scripts/lib/*.test.mjs
 ```

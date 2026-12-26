@@ -27,6 +27,51 @@ Remove a candidate only when all of these are true:
 Then remove the item with its tests, fixtures, and documentation, and examine
 what became unused through that. Build and test all affected targets.
 
+## Expired workarounds
+
+A workaround is expired when the problem that it avoids does not exist any more.
+`workarounds` finds the candidates in source and configuration files:
+
+- `closedIssues`: closed GitHub issues and pull requests that a comment or the
+  reason of a skipped test names. Most of them only explain code or a regression
+  test. Those that are part of a reason come first. `unreadIssues` counts those
+  that it did not read because of `--limit`.
+- `conditions`: comments that describe a workaround or tell when to remove
+  something.
+- `forced`: patched dependencies, overrides, and replaced modules. An entry that
+  points to a package of the same repository is usually not a workaround.
+- `skips`: skipped tests without a visible condition. `conditionalSkips` only
+  counts the others, for example a skip on one platform. They are usually
+  correct.
+
+Remove a workaround only when all of these are true:
+
+- You know the problem that it avoids, from the comment, `git log`, or the
+  upstream issue. If nothing explains it, keep it and report it.
+- The fix is in the versions that the repository **uses now**, on every platform
+  and runtime version that it supports. A closed issue is not a proof: it can be
+  closed as not planned, or fixed only in a later release. Find the release with
+  the fix. If the repository does not use it yet, report which update is
+  necessary, and do not mix that update into this unit.
+- The original problem does not occur without the workaround. Reproduce it with
+  the old version when possible, then show the correct result with the current
+  version. Run the tests that cover it on the affected platform. If only another
+  platform shows it and no CI job runs there, report the candidate.
+
+For special kinds:
+
+- **A patch of a dependency:** compare each hunk with the source of the version
+  in use. Remove only the hunks that this version contains or does not need.
+- **An override or a forced version:** remove it, resolve the lockfile again, and
+  show which version you get. It must not bring back the defect or the
+  vulnerability that was the reason.
+- **A skipped test:** enable it, and run it repeatedly as in
+  [Flaky CI](ci.md#flaky-ci). If it fails, the reason still exists: keep the skip,
+  and report it. Do not change the assertion to make it pass.
+
+Remove the code, the comment, and the tests that check only the workaround. Keep
+a test for the behavior that the users need.
+
 ## Duplicate helpers
 
 `helpers` finds functions in more than one file. `identical` has copies with

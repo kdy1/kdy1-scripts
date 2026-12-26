@@ -6,12 +6,15 @@
 //   node survey.mjs ci-history [--repo OWNER/REPO] [--days 14] [--sample 10]
 //   node survey.mjs job-selection [--repo OWNER/REPO] [--root DIR] [--limit 20]
 //   node survey.mjs workflows [--repo OWNER/REPO] [--root DIR]
+//   node survey.mjs advisories [--repo OWNER/REPO]
 //   node survey.mjs renovate [--repo OWNER/REPO] [--author app/renovate]
 //   node survey.mjs versions [--root DIR] [--exclude GLOB]...
 //   node survey.mjs helpers [--root DIR] [--exclude GLOB]... [--min-lines 4]
 //   node survey.mjs large-files [--root DIR] [--exclude GLOB]... [--min-lines 1000] [--days 180]
-//   node survey.mjs fixes [--repo OWNER/REPO] [--days 60]
+//   node survey.mjs workarounds [--root DIR] [--exclude GLOB]... [--limit 500]
+//   node survey.mjs fixes [--repo OWNER/REPO] [--days 60] [--limit 300]
 //   node survey.mjs links [--root DIR] [--include GLOB]... [--exclude GLOB]...
+//   node survey.mjs docs [--root DIR] [--exclude GLOB]...
 //   node survey.mjs issues [--repo OWNER/REPO]
 //
 // main-status: the state of CI on the default branch. --wait polls until no run
@@ -21,14 +24,21 @@
 // job-selection: the rules that select CI jobs from the changed files, and the
 //   jobs of the last --limit merged pull requests.
 // workflows: permissions, actions that are not pinned, and secrets of workflows.
+// advisories: open Dependabot alerts. `available` is false when they are disabled
+//   or this account cannot read them.
 // renovate: open pull requests and issues of Renovate. --author is the login of
 //   a self-hosted Renovate.
 // versions: dependencies that tracked manifests declare with several versions.
 // helpers: functions that several files define.
 // large-files: long source files, with their commits in the last --days days.
-// fixes: merged bug fixes that changed no test.
+// workarounds: closed issues that comments name, comments with a condition for a
+//   removal, skipped tests, and dependencies with a patch or a forced version.
+//   --limit is the number of issues to read.
+// fixes: merged bug fixes that changed no test, of the newest --limit fixes.
 // links: external links in tracked documents that do not work. --include adds
 //   files that are not documents.
+// docs: local links, paths, and package scripts that tracked documents name, but
+//   that do not exist.
 // issues: open issues that can be resolved or duplicates.
 //
 // --exclude ignores paths, for example '*/fixtures/*'. `*` also matches `/`.
@@ -37,8 +47,10 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { advisories } from './lib/advisories.mjs';
 import { ciHistory } from './lib/ci-history.mjs';
 import { gh } from './lib/common.mjs';
+import { documentFacts } from './lib/docs.mjs';
 import { fixes } from './lib/fixes.mjs';
 import { duplicateHelpers } from './lib/helpers.mjs';
 import { openIssues } from './lib/issues.mjs';
@@ -48,6 +60,7 @@ import { externalLinks } from './lib/links.mjs';
 import { mainStatus, waitForMain } from './lib/main-status.mjs';
 import { renovate } from './lib/renovate.mjs';
 import { declaredVersions } from './lib/versions.mjs';
+import { workarounds } from './lib/workarounds.mjs';
 import { workflows } from './lib/workflows.mjs';
 
 function positive(value, name) {
@@ -74,6 +87,7 @@ const COMMANDS = {
     run: (repo, { days, sample }) =>
       ciHistory(repo, positive(days, 'days'), positive(sample, 'sample')),
   },
+  advisories: { options: REPO, run: (repo) => advisories(repo) },
   renovate: {
     options: { ...REPO, author: { type: 'string', default: 'app/renovate' } },
     run: (repo, { author }) => renovate(repo, author),
@@ -103,13 +117,24 @@ const COMMANDS = {
     run: (_, { root, exclude, 'min-lines': minLines }) =>
       duplicateHelpers(resolve(root), { exclude, minLines: positive(minLines, 'min-lines') }),
   },
+  workarounds: {
+    options: { ...ROOT, ...EXCLUDE, limit: { type: 'string', default: '500' } },
+    run: (_, { root, exclude, limit }) =>
+      workarounds(resolve(root), { exclude, limit: positive(limit, 'limit') }),
+  },
   fixes: {
-    options: { ...REPO, days: { type: 'string', default: '60' } },
-    run: (repo, { days }) => fixes(repo, positive(days, 'days')),
+    options: {
+      ...REPO, days: { type: 'string', default: '60' }, limit: { type: 'string', default: '300' },
+    },
+    run: (repo, { days, limit }) => fixes(repo, positive(days, 'days'), positive(limit, 'limit')),
   },
   links: {
     options: { ...ROOT, ...EXCLUDE, include: { type: 'string', multiple: true, default: [] } },
     run: (_, { root, include, exclude }) => externalLinks(resolve(root), { include, exclude }),
+  },
+  docs: {
+    options: { ...ROOT, ...EXCLUDE },
+    run: (_, { root, exclude }) => documentFacts(resolve(root), exclude),
   },
   issues: { options: REPO, run: (repo) => openIssues(repo) },
 };

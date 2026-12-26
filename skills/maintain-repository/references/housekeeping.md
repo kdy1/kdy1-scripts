@@ -1,4 +1,4 @@
-# Link and issue tasks
+# Documentation and issue tasks
 
 The rules in [SKILL.md](../SKILL.md) apply to every task.
 
@@ -24,6 +24,42 @@ and still matters, use a snapshot of `web.archive.org`. If it does not matter,
 remove the link and keep correct text. If the text itself is out of date, correct
 it only when the repository shows the correct fact. Run `links` again after the
 change.
+
+## Outdated documentation
+
+Correct only **facts that the repository decides**: a path, a local link, a
+command, a script, a command-line option, a configuration name, an environment
+variable, a default value, or a version. Do not change explanations, reasons,
+plans, or requirements, and do not improve the style.
+
+`docs` finds a part of them in the tracked Markdown files: local links, paths in
+code, and package scripts that do not exist. It ignores changelogs. It does not
+check `#fragments`. A result is only a candidate. A document can name a file that
+the reader must create, that must not exist, that was removed, or that belongs to
+another project. Read the text around it.
+
+The helper does not find wrong options, names, defaults, and versions. Look for
+them in the documents that tell people what to run or to configure, for example
+the README, the contribution guide, and the setup and reference pages. Compare
+each fact with its source: the argument parser, the code that reads the
+configuration, the manifest, or the toolchain file. Run a documented command only
+when it changes nothing outside the worktree.
+
+Correct a candidate only when both are true:
+
+- You know the correct fact, from the current code and not from another
+  document.
+- The code is right. Find the commit that made them different. If it changed the
+  code deliberately, for example a rename, correct the document. If the code can
+  be wrong, or if the repository says that its documents are the source of
+  truth and the commit does not show the intent, change nothing. Report both
+  sides with the commit.
+
+Do not change documents that describe the past, for example release notes,
+decision records, and migration guides for old versions. Correct a generated
+document in its source. For a translated document, follow the rules of the
+repository, and correct the same fact in each language. Run `docs` again after
+the change.
 
 ## Issue tracker
 

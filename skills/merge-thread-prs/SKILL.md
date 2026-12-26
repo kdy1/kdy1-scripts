@@ -1,6 +1,6 @@
 ---
 name: merge-thread-prs
-description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one (or enable auto-merge while only its required checks run) when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs, /merge-thread-prs, $labor0, or /labor0."
+description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one (or enable auto-merge while only its required checks run) when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs, /merge-thread-prs, $labor0, or /labor0 in their own message or in the prompt of a scheduled task or automation that the human set up."
 argument-hint: "[dry run]"
 disable-model-invocation: true
 ---
@@ -17,9 +17,12 @@ the results.
 
 Start only when a human invokes this skill directly. A human's explicit
 `$labor0` or `/labor0` invocation counts as a direct request for this skill
-after `$parallel-prs` finishes. Do not start it from any other skill, an
-agent, a schedule, or an automation. The invocation
-authorizes these actions on the pull requests of the thread, and no others:
+after `$parallel-prs` finishes. The prompt of a scheduled task or another
+automation that a human set up is the human's configuration: an invocation in
+that prompt counts as the human's direct invocation, for each run. Do not start
+this skill from any other skill or an agent, also when that agent created the
+thread or the automation. The invocation authorizes these actions on the pull
+requests of the thread, and no others:
 
 - Merge each pull request that the [check](#check-the-pull-requests) marks as
   `merge`: through `$merge-pr` first, and in another way when `$merge-pr`
@@ -46,7 +49,7 @@ this conversation.
   requests that it returns.
 - Outside T3 Code, the targets are the pull requests that this conversation
   created or linked. If there are none, ask the human for the pull request
-  URLs.
+  URLs. In an automated run, report that there are none, and stop.
 
 Find the targets one time, at the start. Do not add other pull requests, for
 example other pull requests of the same author or the same repository. If

@@ -14,6 +14,7 @@
 //   node survey.mjs workarounds [--root DIR] [--exclude GLOB]... [--limit 500]
 //   node survey.mjs fixes [--repo OWNER/REPO] [--days 60] [--limit 300]
 //   node survey.mjs links [--root DIR] [--include GLOB]... [--exclude GLOB]...
+//   node survey.mjs docs [--root DIR] [--exclude GLOB]...
 //   node survey.mjs issues [--repo OWNER/REPO]
 //
 // main-status: the state of CI on the default branch. --wait polls until no run
@@ -36,6 +37,8 @@
 // fixes: merged bug fixes that changed no test, of the newest --limit fixes.
 // links: external links in tracked documents that do not work. --include adds
 //   files that are not documents.
+// docs: local links, paths, and package scripts that tracked documents name, but
+//   that do not exist.
 // issues: open issues that can be resolved or duplicates.
 //
 // --exclude ignores paths, for example '*/fixtures/*'. `*` also matches `/`.
@@ -47,6 +50,7 @@ import { parseArgs } from 'node:util';
 import { advisories } from './lib/advisories.mjs';
 import { ciHistory } from './lib/ci-history.mjs';
 import { gh } from './lib/common.mjs';
+import { documentFacts } from './lib/docs.mjs';
 import { fixes } from './lib/fixes.mjs';
 import { duplicateHelpers } from './lib/helpers.mjs';
 import { openIssues } from './lib/issues.mjs';
@@ -127,6 +131,10 @@ const COMMANDS = {
   links: {
     options: { ...ROOT, ...EXCLUDE, include: { type: 'string', multiple: true, default: [] } },
     run: (_, { root, include, exclude }) => externalLinks(resolve(root), { include, exclude }),
+  },
+  docs: {
+    options: { ...ROOT, ...EXCLUDE },
+    run: (_, { root, exclude }) => documentFacts(resolve(root), exclude),
   },
   issues: { options: REPO, run: (repo) => openIssues(repo) },
 };

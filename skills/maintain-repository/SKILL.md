@@ -1,6 +1,6 @@
 ---
 name: maintain-repository
-description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, fix security alerts of dependencies, finish stuck Renovate pull requests, remove dead code, unused dependencies, and expired workarounds, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message or in the prompt of a scheduled task or automation that the human set up, alone or with $labor0. Never start it from task similarity, another skill, or an agent."
+description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, fix security alerts of dependencies, finish stuck Renovate pull requests, remove dead code, unused dependencies, and expired workarounds, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links and outdated facts in documentation, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message or in the prompt of a scheduled task or automation that the human set up, alone or with $labor0. Never start it from task similarity, another skill, or an agent."
 disable-model-invocation: true
 ---
 
@@ -242,6 +242,7 @@ needs.
 | [Meaningless tests](references/tests.md#meaningless-tests) | tools of the repository |
 | [Missing regression tests](references/tests.md#missing-regression-tests) | `fixes` |
 | [Broken external links](references/housekeeping.md#broken-external-links) | `links` |
+| [Outdated documentation](references/housekeeping.md#outdated-documentation) | `docs` |
 | [Issue tracker](references/housekeeping.md#issue-tracker) | `issues` |
 
 `<SKILL_DIR>` is the absolute path of this skill's directory. The helper

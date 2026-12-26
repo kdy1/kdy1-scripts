@@ -88,6 +88,7 @@ file: it has the conditions and the proof that a change needs.
 | [Renovate pull requests](references/dependencies.md#renovate-pull-requests) | `renovate` |
 | [Dead code and unused dependencies](references/code.md#dead-code-and-unused-dependencies) | tools of the repository |
 | [Duplicate dependency versions](references/dependencies.md#duplicate-dependency-versions) | `versions` |
+| [Duplicate helpers](references/code.md#duplicate-helpers) | `helpers` |
 | [Large files](references/code.md#large-files) | `large-files` |
 | [Meaningless tests](references/tests.md#meaningless-tests) | tools of the repository |
 

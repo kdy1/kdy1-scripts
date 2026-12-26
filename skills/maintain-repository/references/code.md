@@ -27,6 +27,36 @@ Remove a candidate only when all of these are true:
 Then remove the item with its tests, fixtures, and documentation, and examine
 what became unused through that. Build and test all affected targets.
 
+## Duplicate helpers
+
+`helpers` finds functions in more than one file. `identical` has copies with
+the same parameters and body, also under different names. `sameName` has
+top-level functions with one name and different bodies: variants of one helper,
+or unrelated functions. The helper reads JavaScript, TypeScript, Rust, Go, and
+Python, and it is a text search. Ignore test fixtures, benchmarks, and examples
+with `--exclude '<glob>'`. Also search for a shared helper that already exists
+and that some files do not use.
+
+Unify a group only when all of these are true:
+
+- All copies have the same contract: the same results, errors, and edge cases
+  for every input that their callers give. For variants, list each difference,
+  and show for each caller that it does not matter. If a difference matters,
+  they are different functions.
+- They must change together. Two functions that are equal by accident stay
+  separate.
+- One place exists that all callers can use without a dependency cycle, a new
+  dependency between separate packages that is not justified, or a heavier
+  build.
+- No copy is deliberate, for example vendored code, a package that must stay
+  independent, or a test that must not use the code that it tests.
+
+Prefer, in this order: the standard library, a helper that the repository
+already shares, the best copy. Do not add an external dependency, and do not add
+a flag that only selects between two old behaviors. Move the tests of the
+copies to the shared helper, and delete all copies in the same unit. Two copies
+of a few obvious lines are usually not worth a shared helper.
+
 ## Large files
 
 `large-files` lists source files with at least `--min-lines` lines (default

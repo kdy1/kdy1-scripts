@@ -8,6 +8,7 @@
 //   node survey.mjs workflows [--repo OWNER/REPO] [--root DIR]
 //   node survey.mjs renovate [--repo OWNER/REPO] [--author app/renovate]
 //   node survey.mjs versions [--root DIR] [--exclude GLOB]...
+//   node survey.mjs helpers [--root DIR] [--exclude GLOB]... [--min-lines 4]
 //   node survey.mjs large-files [--root DIR] [--exclude GLOB]... [--min-lines 1000] [--days 180]
 //
 // main-status: the state of CI on the default branch. --wait polls until no run
@@ -20,6 +21,7 @@
 // renovate: open pull requests and issues of Renovate. --author is the login of
 //   a self-hosted Renovate.
 // versions: dependencies that tracked manifests declare with several versions.
+// helpers: functions that several files define.
 // large-files: long source files, with their commits in the last --days days.
 //
 // --exclude ignores paths, for example '*/fixtures/*'. `*` also matches `/`.
@@ -30,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { ciHistory } from './lib/ci-history.mjs';
 import { gh } from './lib/common.mjs';
+import { duplicateHelpers } from './lib/helpers.mjs';
 import { jobSelection } from './lib/job-selection.mjs';
 import { largeFiles } from './lib/large-files.mjs';
 import { mainStatus, waitForMain } from './lib/main-status.mjs';
@@ -84,6 +87,11 @@ const COMMANDS = {
     },
     run: (_, { root, exclude, days, 'min-lines': minLines }) => largeFiles(resolve(root),
       { exclude, minLines: positive(minLines, 'min-lines'), days: positive(days, 'days') }),
+  },
+  helpers: {
+    options: { ...ROOT, ...EXCLUDE, 'min-lines': { type: 'string', default: '4' } },
+    run: (_, { root, exclude, 'min-lines': minLines }) =>
+      duplicateHelpers(resolve(root), { exclude, minLines: positive(minLines, 'min-lines') }),
   },
 };
 

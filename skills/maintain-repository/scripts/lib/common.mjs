@@ -59,7 +59,7 @@ export function getOrAdd(map, key, create) {
   return map.get(key);
 }
 
-const matchesGlob = (path, glob) => new RegExp(`^${glob
+export const matchesGlob = (path, glob) => new RegExp(`^${glob
   .replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.')}$`, 's').test(path);
 
 /** List the tracked files that no exclude glob matches. */

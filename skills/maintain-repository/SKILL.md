@@ -92,6 +92,7 @@ file: it has the conditions and the proof that a change needs.
 | [Large files](references/code.md#large-files) | `large-files` |
 | [Meaningless tests](references/tests.md#meaningless-tests) | tools of the repository |
 | [Missing regression tests](references/tests.md#missing-regression-tests) | `fixes` |
+| [Broken external links](references/housekeeping.md#broken-external-links) | `links` |
 
 `<SKILL_DIR>` is the absolute path of this skill's directory. The helper
 `survey.mjs` (Node.js 20 or later, `gh`) only reads. Each command prints one

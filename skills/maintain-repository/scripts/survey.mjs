@@ -11,6 +11,7 @@
 //   node survey.mjs helpers [--root DIR] [--exclude GLOB]... [--min-lines 4]
 //   node survey.mjs large-files [--root DIR] [--exclude GLOB]... [--min-lines 1000] [--days 180]
 //   node survey.mjs fixes [--repo OWNER/REPO] [--days 60]
+//   node survey.mjs links [--root DIR] [--include GLOB]... [--exclude GLOB]...
 //
 // main-status: the state of CI on the default branch. --wait polls until no run
 //   is pending, at most this long.
@@ -25,6 +26,8 @@
 // helpers: functions that several files define.
 // large-files: long source files, with their commits in the last --days days.
 // fixes: merged bug fixes that changed no test.
+// links: external links in tracked documents that do not work. --include adds
+//   files that are not documents.
 //
 // --exclude ignores paths, for example '*/fixtures/*'. `*` also matches `/`.
 
@@ -38,6 +41,7 @@ import { fixes } from './lib/fixes.mjs';
 import { duplicateHelpers } from './lib/helpers.mjs';
 import { jobSelection } from './lib/job-selection.mjs';
 import { largeFiles } from './lib/large-files.mjs';
+import { externalLinks } from './lib/links.mjs';
 import { mainStatus, waitForMain } from './lib/main-status.mjs';
 import { renovate } from './lib/renovate.mjs';
 import { declaredVersions } from './lib/versions.mjs';
@@ -99,6 +103,10 @@ const COMMANDS = {
   fixes: {
     options: { ...REPO, days: { type: 'string', default: '60' } },
     run: (repo, { days }) => fixes(repo, positive(days, 'days')),
+  },
+  links: {
+    options: { ...ROOT, ...EXCLUDE, include: { type: 'string', multiple: true, default: [] } },
+    run: (_, { root, include, exclude }) => externalLinks(resolve(root), { include, exclude }),
   },
 };
 

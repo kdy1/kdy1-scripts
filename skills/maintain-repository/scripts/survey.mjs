@@ -11,6 +11,7 @@
 //   node survey.mjs versions [--root DIR] [--exclude GLOB]...
 //   node survey.mjs helpers [--root DIR] [--exclude GLOB]... [--min-lines 4]
 //   node survey.mjs large-files [--root DIR] [--exclude GLOB]... [--min-lines 1000] [--days 180]
+//   node survey.mjs workarounds [--root DIR] [--exclude GLOB]... [--limit 500]
 //   node survey.mjs fixes [--repo OWNER/REPO] [--days 60] [--limit 300]
 //   node survey.mjs links [--root DIR] [--include GLOB]... [--exclude GLOB]...
 //   node survey.mjs issues [--repo OWNER/REPO]
@@ -29,6 +30,9 @@
 // versions: dependencies that tracked manifests declare with several versions.
 // helpers: functions that several files define.
 // large-files: long source files, with their commits in the last --days days.
+// workarounds: closed issues that comments name, comments with a condition for a
+//   removal, skipped tests, and dependencies with a patch or a forced version.
+//   --limit is the number of issues to read.
 // fixes: merged bug fixes that changed no test, of the newest --limit fixes.
 // links: external links in tracked documents that do not work. --include adds
 //   files that are not documents.
@@ -52,6 +56,7 @@ import { externalLinks } from './lib/links.mjs';
 import { mainStatus, waitForMain } from './lib/main-status.mjs';
 import { renovate } from './lib/renovate.mjs';
 import { declaredVersions } from './lib/versions.mjs';
+import { workarounds } from './lib/workarounds.mjs';
 import { workflows } from './lib/workflows.mjs';
 
 function positive(value, name) {
@@ -107,6 +112,11 @@ const COMMANDS = {
     options: { ...ROOT, ...EXCLUDE, 'min-lines': { type: 'string', default: '4' } },
     run: (_, { root, exclude, 'min-lines': minLines }) =>
       duplicateHelpers(resolve(root), { exclude, minLines: positive(minLines, 'min-lines') }),
+  },
+  workarounds: {
+    options: { ...ROOT, ...EXCLUDE, limit: { type: 'string', default: '500' } },
+    run: (_, { root, exclude, limit }) =>
+      workarounds(resolve(root), { exclude, limit: positive(limit, 'limit') }),
   },
   fixes: {
     options: {

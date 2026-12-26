@@ -1,6 +1,6 @@
 ---
 name: maintain-repository
-description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, fix security alerts of dependencies, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message or in the prompt of a scheduled task or automation that the human set up, alone or with $labor0. Never start it from task similarity, another skill, or an agent."
+description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, fix security alerts of dependencies, finish stuck Renovate pull requests, remove dead code, unused dependencies, and expired workarounds, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message or in the prompt of a scheduled task or automation that the human set up, alone or with $labor0. Never start it from task similarity, another skill, or an agent."
 disable-model-invocation: true
 ---
 
@@ -213,9 +213,10 @@ other pull requests, put the units that need the fix on top of the pull
 request that makes it green. They cannot pass without it.
 
 Changes to one lockfile conflict with each other. Put security updates, unused
-dependencies, and duplicate versions of the same lockfile in one stack, not in
-parallel pull requests. The code tasks can change the same file: then stack them in the
-order of the table, with a file split on top.
+dependencies, removed patches and overrides, and duplicate versions of the same
+lockfile in one stack, not in parallel pull requests. The code tasks can change
+the same file: then stack them in the order of the table, with a file split on
+top.
 
 ## Tasks
 
@@ -234,6 +235,7 @@ needs.
 | [Workflow permissions](references/ci.md#workflow-permissions) | `workflows` |
 | [Renovate pull requests](references/dependencies.md#renovate-pull-requests) | `renovate` |
 | [Dead code and unused dependencies](references/code.md#dead-code-and-unused-dependencies) | tools of the repository |
+| [Expired workarounds](references/code.md#expired-workarounds) | `workarounds` |
 | [Duplicate dependency versions](references/dependencies.md#duplicate-dependency-versions) | `versions` |
 | [Duplicate helpers](references/code.md#duplicate-helpers) | `helpers` |
 | [Large files](references/code.md#large-files) | `large-files` |

@@ -41,8 +41,10 @@ reason, and the proof.
 ## Missing regression tests
 
 `fixes` lists the merged pull requests of the last `--days` days (default 60)
-that look like bug fixes. `withoutTests` has those that changed source files
-and no test. For each one:
+that look like bug fixes, without dependency updates. It examines the newest
+`--limit` fixes (default 300). If `truncated` is true, it examined only the
+fixes since `since`: say this in the report. `withoutTests` has the fixes that
+changed source files and no test. For each one:
 
 1. Read the pull request, its issue, and its diff. Skip a fix that has no
    behavior to test, for example a build, dependency, or typing change.

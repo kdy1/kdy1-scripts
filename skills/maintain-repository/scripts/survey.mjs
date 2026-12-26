@@ -10,7 +10,7 @@
 //   node survey.mjs versions [--root DIR] [--exclude GLOB]...
 //   node survey.mjs helpers [--root DIR] [--exclude GLOB]... [--min-lines 4]
 //   node survey.mjs large-files [--root DIR] [--exclude GLOB]... [--min-lines 1000] [--days 180]
-//   node survey.mjs fixes [--repo OWNER/REPO] [--days 60]
+//   node survey.mjs fixes [--repo OWNER/REPO] [--days 60] [--limit 300]
 //   node survey.mjs links [--root DIR] [--include GLOB]... [--exclude GLOB]...
 //   node survey.mjs issues [--repo OWNER/REPO]
 //
@@ -26,7 +26,7 @@
 // versions: dependencies that tracked manifests declare with several versions.
 // helpers: functions that several files define.
 // large-files: long source files, with their commits in the last --days days.
-// fixes: merged bug fixes that changed no test.
+// fixes: merged bug fixes that changed no test, of the newest --limit fixes.
 // links: external links in tracked documents that do not work. --include adds
 //   files that are not documents.
 // issues: open issues that can be resolved or duplicates.
@@ -104,8 +104,10 @@ const COMMANDS = {
       duplicateHelpers(resolve(root), { exclude, minLines: positive(minLines, 'min-lines') }),
   },
   fixes: {
-    options: { ...REPO, days: { type: 'string', default: '60' } },
-    run: (repo, { days }) => fixes(repo, positive(days, 'days')),
+    options: {
+      ...REPO, days: { type: 'string', default: '60' }, limit: { type: 'string', default: '300' },
+    },
+    run: (repo, { days, limit }) => fixes(repo, positive(days, 'days'), positive(limit, 'limit')),
   },
   links: {
     options: { ...ROOT, ...EXCLUDE, include: { type: 'string', multiple: true, default: [] } },

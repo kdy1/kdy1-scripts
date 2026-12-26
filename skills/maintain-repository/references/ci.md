@@ -108,3 +108,43 @@ skipped, make sure that GitHub still gets a result for it: a workflow that a
 
 In the pull request, give a table of sample changes with the jobs before and
 after.
+
+## Workflow permissions
+
+`workflows` examines each workflow and composite action of the checkout. If
+`zizmor` is installed, run it too. Its findings are also candidates.
+
+**Permissions.** Look at `jobsWithoutPermissions` (they get
+`defaultPermissions` of the repository), `workflowWrites` (every job gets
+them), and `jobWrites`.
+
+- Find what each job needs from its steps: the documentation of its actions,
+  its `gh` and `git` commands, and its API calls. Then give the workflow
+  `permissions: {}` or `contents: read`, and give each job only its own scopes.
+- A job with a `permissions` block has no access that the block does not name.
+  For example, a checkout of a private repository needs `contents: read`. A
+  called workflow cannot get more than its caller.
+- The setting `defaultPermissions` belongs to an administrator. Report `write`,
+  and do not change it.
+
+**Actions.** `unpinned` lists each action whose reference is not a full commit
+SHA, with the `commit` that the reference points to now. Pin it as
+`owner/action@<commit> # <version>`. Use the exact version tag of that commit
+in the comment. Some references are also an input, for example
+`dtolnay/rust-toolchain@stable`: then pass the value explicitly. Check that
+Renovate or Dependabot updates the pinned actions, so that they do not become
+old.
+
+**Secrets.** `secrets` gives the place of each use. Move a secret from
+`workflow-env` or `job-env` to the step that needs it. Replace `secrets:
+inherit` with the secrets that the called workflow reads. Remove a secret that
+nothing reads.
+
+Pull requests do not run release, deployment, and scheduled workflows. Change
+one of these only when the documentation of its actions gives the exact
+permissions, and tell the human which workflows no run tested.
+
+`triggersWithSecrets` names triggers that give secrets or write access to runs
+that outsiders start. If such a run executes code or inserts text of a pull
+request, it can be a vulnerability. Tell the human first, in the chat. Do not
+describe an attack in a public pull request, commit, or issue.

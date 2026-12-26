@@ -5,6 +5,7 @@
 //   node survey.mjs main-status [--repo OWNER/REPO] [--wait SECONDS]
 //   node survey.mjs ci-history [--repo OWNER/REPO] [--days 14] [--sample 10]
 //   node survey.mjs job-selection [--repo OWNER/REPO] [--root DIR] [--limit 20]
+//   node survey.mjs workflows [--repo OWNER/REPO] [--root DIR]
 //   node survey.mjs renovate [--repo OWNER/REPO] [--author app/renovate]
 //   node survey.mjs versions [--root DIR] [--exclude GLOB]...
 //
@@ -14,6 +15,7 @@
 //   to time for each workflow and event.
 // job-selection: the rules that select CI jobs from the changed files, and the
 //   jobs of the last --limit merged pull requests.
+// workflows: permissions, actions that are not pinned, and secrets of workflows.
 // renovate: open pull requests and issues of Renovate. --author is the login of
 //   a self-hosted Renovate.
 // versions: dependencies that tracked manifests declare with several versions.
@@ -30,6 +32,7 @@ import { jobSelection } from './lib/job-selection.mjs';
 import { mainStatus, waitForMain } from './lib/main-status.mjs';
 import { renovate } from './lib/renovate.mjs';
 import { declaredVersions } from './lib/versions.mjs';
+import { workflows } from './lib/workflows.mjs';
 
 function positive(value, name) {
   const number = Number(value);
@@ -66,6 +69,10 @@ const COMMANDS = {
   'job-selection': {
     options: { ...REPO, ...ROOT, limit: { type: 'string', default: '20' } },
     run: (repo, { root, limit }) => jobSelection(repo, resolve(root), positive(limit, 'limit')),
+  },
+  workflows: {
+    options: { ...REPO, ...ROOT },
+    run: (repo, { root }) => workflows(repo, resolve(root)),
   },
 };
 

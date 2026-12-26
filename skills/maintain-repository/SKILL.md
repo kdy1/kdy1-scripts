@@ -83,6 +83,7 @@ file: it has the conditions and the proof that a change needs.
 | [Flaky CI](references/ci.md#flaky-ci) | `ci-history` |
 | [CI time](references/ci.md#ci-time) | `ci-history` |
 | [Job selection](references/ci.md#job-selection) | `job-selection` |
+| [Workflow permissions](references/ci.md#workflow-permissions) | `workflows` |
 | [Renovate pull requests](references/dependencies.md#renovate-pull-requests) | `renovate` |
 | [Dead code and unused dependencies](references/code.md#dead-code-and-unused-dependencies) | tools of the repository |
 | [Duplicate dependency versions](references/dependencies.md#duplicate-dependency-versions) | `versions` |

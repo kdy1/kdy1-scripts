@@ -1,6 +1,6 @@
 ---
 name: maintain-repository
-description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions, and remove tests that are proven meaningless. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository, alone or with $labor0, or in the prompt of an automation that the human set up. A mention, or a request to edit or explain this skill, does not start it."
+description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository, alone or with $labor0, or in the prompt of an automation that the human set up. A mention, or a request to edit or explain this skill, does not start it."
 ---
 
 # Maintain Repository

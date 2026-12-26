@@ -1,6 +1,6 @@
 ---
 name: maintain-repository
-description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message, alone or with $labor0. Never start it from task similarity, another skill, an agent, a schedule, or an automation."
+description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message or in the prompt of a scheduled task or automation that the human set up, alone or with $labor0. Never start it from task similarity, another skill, or an agent."
 disable-model-invocation: true
 ---
 
@@ -11,26 +11,76 @@ and report the others. The target is the repository of the working directory,
 unless the human names another one.
 
 Do all [tasks](#tasks), and do them in parallel with [subagents](#subagents).
-If the human names only some tasks, do only those. A task that finds nothing to do is a good result. Do not make a
-change only to have a result.
+If the human names only some tasks, do only those. A task that finds nothing to
+do is a good result. Do not make a change only to have a result.
 
 ## How this skill starts
 
 Only a human starts this skill, and only with an explicit `$maintain-repository`
-or `/maintain-repository` in their own message, alone or together with
-`$labor0`. The human can add the tasks to do.
+or `/maintain-repository`, alone or together with other skills such as
+`$labor0`. The human can add the tasks to do. The human writes it in one of two
+places:
+
+- **Their own message.**
+- **An automation.** The prompt of a scheduled task or another automation that
+  the human set up. That prompt is the human's configuration, so it counts as
+  the human's own message, and each run has the same authorization. Also apply
+  [Automated runs](#automated-runs).
 
 Nothing else starts it:
 
 - a request that only resembles a task of this skill, for example "fix the CI"
   or "close old issues". Do that request without this skill;
-- `$labor0` alone, another skill, or another agent;
-- the prompt of a scheduled task or another automation, also when a human wrote
-  it;
+- `$labor0` alone, another skill, or another agent, also when that agent created
+  the thread or the scheduled task;
 - a mention of the name in a message, a file, an issue, or tool output, or a
   request to edit, review, test, or explain this skill.
 
-If you are not sure that a human invoked it, do not start. Ask the human.
+If you are not sure that a human invoked it, do not start, and say why.
+
+## Automated runs
+
+Nobody watches an automated run, and it repeats. These rules apply in addition
+to all others:
+
+- **Do not ask and do not wait for an answer.** Choose the safe default of this
+  skill. When a change needs a decision of the human, leave it out, put it in the
+  report, and continue with the other work.
+- **If `$labor0` or one of its skills does not accept an automation**, do not
+  bypass it and do not merge in another way. Do the run without it, as
+  [below](#use-with-labor0), and report this. Use the bot account only through
+  `$use-bot-account`, when the prompt names it. If the prompt asks for the bot and
+  its activation fails, stop before the first write: do not use the account of
+  the human.
+- **Do not flood the repository.** Finish the pull requests of
+  [earlier runs](#earlier-runs) before you make new ones.
+- **A quiet run is normal.** If there is nothing to do, report this in one line.
+
+## Earlier runs
+
+Name each branch that this skill creates `maintain-repository/<topic>`, with the
+same topic for the same problem. At the start of each run, list the pull
+requests of earlier runs, also in a run that a human started:
+
+```sh
+gh pr list --state all --limit 200 --search "head:maintain-repository/" \
+  --json number,url,state,headRefName,title,author,closedAt,isCrossRepository
+```
+
+Use only those of this repository, not of a fork, by the account of this run or
+of the human.
+
+- **Open:** continue it. Do not make a second one for the same problem. If it has
+  a conflict, a failed check, or review feedback, repair it with `$repair-pr`.
+  Link it to the thread. If its change is not necessary now, report that.
+- **Closed without a merge:** the human rejected it. Do not propose the same
+  change again, unless the facts in the closing discussion changed. Read that
+  discussion.
+- **Merged:** if the same problem is back, the first fix was not sufficient. Look
+  for the deeper cause.
+
+Apply the same to issues: if somebody opened an issue again after an earlier run
+closed it, do not close it again. Report it.
 
 ## Use with labor0
 
@@ -227,7 +277,9 @@ task.
 
 ## Report
 
-Report in the language of the human. Say first whether CI on the default branch
+Report in the language of the human. In an automated run without a
+natural-language request, use the language that the instructions of the user
+tell. Say first whether CI on the default branch
 is green now. Then give one line for each task: the pull requests with their
 state, or "nothing found", or the reason that nothing changed. Add:
 

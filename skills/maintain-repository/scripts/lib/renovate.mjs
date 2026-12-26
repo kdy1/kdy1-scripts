@@ -53,7 +53,8 @@ export async function renovate(repo, author) {
   const list = (...args) => gh(args[0], 'list', '-R', repo, '--state', 'open', ...args.slice(1));
   const [listed, issues] = await Promise.all([
     list('pr', '--author', author, '--limit', '200', '--json', 'url'),
-    list('issue', '--author', author, '--limit', '20', '--json', 'number,title,url'),
+    // gh finds no issues of an app with --author.
+    list('issue', '--search', `author:${author}`, '--limit', '20', '--json', 'number,title,url'),
   ]);
   // Checks and commits of many pull requests in one query exceed GitHub's node limit.
   const pullRequests = await Promise.all(listed.map(({ url }) => gh('pr', 'view', url, '--json',

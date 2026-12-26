@@ -1,0 +1,7 @@
+interface:
+  display_name: "Maintain Repository"
+  short_description: "Fix main CI, flaky and slow CI, stuck Renovate PRs, and proven dead weight"
+  default_prompt: "$labor0 Use $maintain-repository to maintain this repository: make CI on the default branch green, fix flaky jobs, apply obvious CI time savings, finish stuck Renovate PRs, and remove proven dead code, unused dependencies, duplicate dependency versions, and meaningless tests."
+
+policy:
+  allow_implicit_invocation: false

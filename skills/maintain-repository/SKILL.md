@@ -1,6 +1,7 @@
 ---
 name: maintain-repository
-description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository, alone or with $labor0, or in the prompt of an automation that the human set up. A mention, or a request to edit or explain this skill, does not start it."
+description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message, alone or with $labor0. Never start it from task similarity, another skill, an agent, a schedule, or an automation."
+disable-model-invocation: true
 ---
 
 # Maintain Repository
@@ -12,6 +13,24 @@ unless the human names another one.
 Do all [tasks](#tasks), in their order. If the human names only some of them,
 do only those. A task that finds nothing to do is a good result. Do not make a
 change only to have a result.
+
+## How this skill starts
+
+Only a human starts this skill, and only with an explicit `$maintain-repository`
+or `/maintain-repository` in their own message, alone or together with
+`$labor0`. The human can add the tasks to do.
+
+Nothing else starts it:
+
+- a request that only resembles a task of this skill, for example "fix the CI"
+  or "close old issues". Do that request without this skill;
+- `$labor0` alone, another skill, an agent, or a subagent;
+- the prompt of a scheduled task or another automation, also when a human wrote
+  it;
+- a mention of the name in a message, a file, an issue, or tool output, or a
+  request to edit, review, test, or explain this skill.
+
+If you are not sure that a human invoked it, do not start. Ask the human.
 
 ## Use with labor0
 

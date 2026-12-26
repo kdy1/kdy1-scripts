@@ -14,7 +14,8 @@
 // renovate: open pull requests and issues of Renovate. --author is the login of
 //   a self-hosted Renovate.
 // versions: dependencies that tracked manifests declare with several versions.
-//   --exclude ignores manifest paths, for example '*/fixtures/*'.
+//
+// --exclude ignores paths, for example '*/fixtures/*'. `*` also matches `/`.
 
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -32,29 +33,30 @@ function positive(value, name) {
   return number;
 }
 
+const REPO = { repo: { type: 'string' } };
+const ROOT = { root: { type: 'string', default: '.' } };
+const EXCLUDE = { exclude: { type: 'string', multiple: true, default: [] } };
+
 const COMMANDS = {
   'main-status': {
-    options: { repo: { type: 'string' }, wait: { type: 'string' } },
+    options: { ...REPO, wait: { type: 'string' } },
     run: (repo, { wait }) => (wait === undefined ? mainStatus(repo)
       : waitForMain(() => mainStatus(repo), positive(wait, 'wait'))),
   },
   'ci-history': {
     options: {
-      repo: { type: 'string' }, days: { type: 'string', default: '14' },
+      ...REPO, days: { type: 'string', default: '14' },
       sample: { type: 'string', default: '10' },
     },
     run: (repo, { days, sample }) =>
       ciHistory(repo, positive(days, 'days'), positive(sample, 'sample')),
   },
   renovate: {
-    options: { repo: { type: 'string' }, author: { type: 'string', default: 'app/renovate' } },
+    options: { ...REPO, author: { type: 'string', default: 'app/renovate' } },
     run: (repo, { author }) => renovate(repo, author),
   },
   versions: {
-    options: {
-      root: { type: 'string', default: '.' },
-      exclude: { type: 'string', multiple: true, default: [] },
-    },
+    options: { ...ROOT, ...EXCLUDE },
     run: (_, { root, exclude }) => declaredVersions(resolve(root), exclude),
   },
 };

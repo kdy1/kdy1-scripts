@@ -1,0 +1,71 @@
+# CI tasks
+
+The rules in [SKILL.md](../SKILL.md) apply to every task.
+
+## Green default branch
+
+`main-status` gives the newest success or failure of each workflow and event on
+the default branch, and the failing checks of other apps on its head
+(`redExternal`). For a red workflow, `lastGreenSha` and `firstRedSha` give the
+range that broke it.
+
+1. Confirm that each `red` item still applies. An old run can be red because
+   the workflow does not run for that event now, or because later commits did
+   not touch its paths. Look at `createdAt` and the workflow file.
+2. Read the log of the failed job (`gh run view <runId> --log-failed`), and
+   find the root cause in the commits of the range. If the job passes and fails
+   on the same commit, it belongs to [Flaky CI](#flaky-ci).
+3. Reproduce the failure locally when possible. Fix the code, the test, or the
+   workflow, whichever is wrong. Then run the same command again.
+4. Report a cause that is outside the repository, for example an expired
+   secret, a service outage, or a missing permission, with the exact action
+   that the human must do.
+
+## Flaky CI
+
+`flakes` of `ci-history` lists the jobs that failed and passed on the same
+code: attempts of one run, or runs of one commit on a branch. This is evidence,
+not a cause.
+
+- Read the failed logs of several `examples`
+  (`gh api repos/<repo>/actions/jobs/<jobId>/logs`). Group them by root cause,
+  not by job.
+- Find the cause, for example a race, a fixed port, shared state, test order,
+  time, or a network download. Reproduce it when possible: repeat the test many
+  times, in parallel, or in random order.
+- Fix the cause. A longer time limit is a fix only when the log shows slow but
+  correct progress. A retry is a fix only for a network step that the
+  repository does not control, and only on that step.
+- Run the test repeatedly after the fix, often enough that the old failure rate
+  would have shown the failure. Give the number of runs in the pull request.
+- If you cannot find the cause, report the job, its failures, and the evidence.
+  Do not disable the test.
+
+## CI time
+
+`workflows` of `ci-history` gives, for successful first attempts, the median
+wall time, the total job time, and for each job its median time, its queue
+time, its slowest steps, and `finishedLast`: how often it decided the wall
+time. Examine the slowest `push` and `pull_request` workflows.
+
+Apply only **obvious** optimizations. All of these must be true:
+
+- The measured times show the waste, and the change removes a clear part of the
+  wall time or of the total job time.
+- The same checks run on the same inputs, and give the same confidence.
+- The change is small and does not need a new paid service or larger runners.
+
+Examples: a dependency or build cache that is missing or never hits, the same
+build or install done two times, a job that waits for a job that it does not
+need, a full clone where a shallow one is sufficient, old runs of a pull
+request that nothing cancels, or a workflow that runs two times for one commit.
+A faster job that never finishes last saves job time, not wall time.
+
+Keep these in mind: a renamed job breaks required checks that use the old
+name; a skipped required workflow can block pull requests forever; canceled
+runs are wrong for the default branch and for releases. Pin new actions as the
+repository pins its other actions.
+
+Write the measured times before the change in the pull request. After its CI
+ran, compare the times. A cache shows its effect only from the second run. If
+the change does not help, revert it.

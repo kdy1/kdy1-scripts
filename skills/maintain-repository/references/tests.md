@@ -37,3 +37,35 @@ error.
 Remove the helpers, fixtures, and snapshots that only the removed test used.
 Put a table in the pull request with one line for each removed test: the
 reason, and the proof.
+
+## Missing regression tests
+
+`fixes` lists the merged pull requests of the last `--days` days (default 60)
+that look like bug fixes. `withoutTests` has those that changed source files
+and no test. For each one:
+
+1. Read the pull request, its issue, and its diff. Skip a fix that has no
+   behavior to test, for example a build, dependency, or typing change.
+2. Check whether another test already covers it. Make a patch that reverts only
+   the production part of the fix, and run the related tests with `mutate.mjs`
+   as [above](#meaningless-tests):
+
+   ```sh
+   git diff <mergeCommit> <mergeCommit>^ -- <source files> > <revert.patch>
+   ```
+
+   If the patch does not apply to the current code, write a patch that brings
+   the old defect back. If the outcome is `killed` by an assertion, a test
+   exists. Nothing is missing.
+3. Otherwise write one test for the reported case, in the place, style, and
+   level that the repository uses for similar behavior. Use the input of the
+   issue, reduced to what triggers the defect. Assert the correct behavior, not
+   the implementation.
+4. Commit the test, and run `mutate.mjs` with the same patch and only this
+   test. It must pass on the current code and have the outcome `killed`. A new
+   test without this proof is not a regression test.
+
+Do not change production code in this unit. If the new test fails on the
+current code, the bug still exists: fix it as its own unit when the fix is
+clear, otherwise report it. Put related tests of one area in one pull request,
+and name the original fix for each test.

@@ -10,6 +10,7 @@
 //   node survey.mjs versions [--root DIR] [--exclude GLOB]...
 //   node survey.mjs helpers [--root DIR] [--exclude GLOB]... [--min-lines 4]
 //   node survey.mjs large-files [--root DIR] [--exclude GLOB]... [--min-lines 1000] [--days 180]
+//   node survey.mjs fixes [--repo OWNER/REPO] [--days 60]
 //
 // main-status: the state of CI on the default branch. --wait polls until no run
 //   is pending, at most this long.
@@ -23,6 +24,7 @@
 // versions: dependencies that tracked manifests declare with several versions.
 // helpers: functions that several files define.
 // large-files: long source files, with their commits in the last --days days.
+// fixes: merged bug fixes that changed no test.
 //
 // --exclude ignores paths, for example '*/fixtures/*'. `*` also matches `/`.
 
@@ -32,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { ciHistory } from './lib/ci-history.mjs';
 import { gh } from './lib/common.mjs';
+import { fixes } from './lib/fixes.mjs';
 import { duplicateHelpers } from './lib/helpers.mjs';
 import { jobSelection } from './lib/job-selection.mjs';
 import { largeFiles } from './lib/large-files.mjs';
@@ -92,6 +95,10 @@ const COMMANDS = {
     options: { ...ROOT, ...EXCLUDE, 'min-lines': { type: 'string', default: '4' } },
     run: (_, { root, exclude, 'min-lines': minLines }) =>
       duplicateHelpers(resolve(root), { exclude, minLines: positive(minLines, 'min-lines') }),
+  },
+  fixes: {
+    options: { ...REPO, days: { type: 'string', default: '60' } },
+    run: (repo, { days }) => fixes(repo, positive(days, 'days')),
   },
 };
 

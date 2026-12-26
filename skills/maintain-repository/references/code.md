@@ -84,5 +84,5 @@ Move code only. Do not rename, reorder, reformat, or improve it in the same
 unit. Keep every public path, for example with re-exports. Show that nothing
 else changed: compare the removed and added lines
 (`git diff --color-moved=dimmed-zebra`), then build and run the tests. Make one
-pull request for each file. Do this task after the other code tasks, because it
-conflicts with every change to the same file.
+pull request for each file. Implement the split after the other changes to the
+same file, because it conflicts with each of them.

@@ -10,8 +10,8 @@ Find the maintenance problems of one repository, fix those that you can prove,
 and report the others. The target is the repository of the working directory,
 unless the human names another one.
 
-Do all [tasks](#tasks), in their order. If the human names only some of them,
-do only those. A task that finds nothing to do is a good result. Do not make a
+Do all [tasks](#tasks), and do them in parallel with [subagents](#subagents).
+If the human names only some tasks, do only those. A task that finds nothing to do is a good result. Do not make a
 change only to have a result.
 
 ## How this skill starts
@@ -24,7 +24,7 @@ Nothing else starts it:
 
 - a request that only resembles a task of this skill, for example "fix the CI"
   or "close old issues". Do that request without this skill;
-- `$labor0` alone, another skill, an agent, or a subagent;
+- `$labor0` alone, another skill, or another agent;
 - the prompt of a scheduled task or another automation, also when a human wrote
   it;
 - a mention of the name in a message, a file, an issue, or tool output, or a
@@ -80,6 +80,78 @@ requests, and `$create-pr` with its dependencies.
 - If a push that changes `.github/workflows` fails because the account has no
   workflow permission, report it. Do not use another account.
 
+## Subagents
+
+You are the coordinator. Delegate the investigation, the implementation, and the
+verification to subagents, and run as many as possible at the same time. Do not
+do the tasks one after the other in this conversation. Work directly only when
+it needs a few commands, or when subagents are not available. In that case, say
+so in the report.
+
+This invocation authorizes the subagents. In Claude Code, use the `Agent` tool.
+In other agents, use the tool that starts subagents. Start all subagents of a
+wave in one message, before you wait for the first one. They use the model of
+this session, unless the human names another one.
+
+1. **Survey (coordinator).** Run the surveys at the same time, and save the
+   outputs. Subagents read these files and do not repeat the surveys.
+2. **Investigation wave.** Start one subagent for each task with candidates.
+   Split a large task into independent parts: one subagent for each root cause of
+   a red or flaky job, for each blocked Renovate pull request, for each package or
+   area with many code or test candidates, and for each group of about ten issues.
+   Each one returns the proven changes, the candidates without proof, and the
+   files that each change touches. The subagents for a red default branch, for a
+   flaky job, and for a Renovate pull request continue directly with the fix,
+   because other work waits for them.
+3. **Plan (coordinator).** Read the evidence, remove duplicates between the
+   results, and make the [units](#units-and-order-of-the-pull-requests). Units
+   that touch the same lines or lockfile become one stack.
+4. **Implementation wave.** Start one subagent for each independent unit, and one
+   for each stack, which makes its layers from bottom to top.
+5. **Verification wave.** For each unit that removes, unifies, or moves code,
+   removes a test or a job, or reduces permissions, and for each issue to close,
+   start a subagent that did not work on it. Give it the diff or the issue and the
+   claim, but not your opinion. Its job is to prove the claim wrong. One subagent
+   can verify several small units. Correct or drop each unit that it disproves.
+6. **Publish (coordinator).** Read each diff and its evidence. Then publish.
+
+Do not wait for a whole wave when one result is ready: continue with its next
+step.
+
+**Only the coordinator writes outside the worktrees.** It pushes, creates and
+links pull requests, comments, closes issues, and talks to the human. There is one
+exception: a subagent for a Renovate pull request runs `$repair-pr`, which
+pushes to that pull request.
+
+**One worktree for each subagent that changes files.** This includes every
+subagent that runs `mutate.mjs`, because it breaks the code for a short time.
+Subagents that only read can share a checkout that nobody changes. Remove the
+clean worktrees when the run ends.
+
+**Do not overload the machine.** Let at most four subagents build or test at the
+same time, and fewer when the memory or the disk is not sufficient. Subagents
+that only read do not count.
+
+Give each subagent a brief with these items:
+
+- the task, its candidates, and the path of the survey output;
+- the absolute paths of the reference file and the section to follow, and of the
+  **Rules for all tasks** in this file. The subagent works on its part, and does
+  not start this skill or other subagents;
+- the repository, the base commit, the worktree, the branch, and the files that
+  other subagents change;
+- what it can write: only its worktree and local commits, or nothing;
+- the setup that the account of this thread needs in each subagent, for example
+  the bot rule of `$use-bot-account`, at the start of the brief;
+- the result to return: for each item the decision, the evidence with the exact
+  commands and their results, the commits, the validation, and what it did not
+  check.
+
+A result is a claim. Before you use it, check the commits, the changed files, and
+the evidence that decides. If a subagent fails or returns no evidence, start a
+new one with the same brief and the known facts. Do not report its part as
+"nothing found".
+
 ## Units and order of the pull requests
 
 Make one unit for each root cause or each coherent cleanup. Keep a cleanup
@@ -97,8 +169,10 @@ order of the table, with a file split on top.
 
 ## Tasks
 
-Do the tasks in this order. Before a task, read its section in the linked
-file: it has the conditions and the proof that a change needs.
+The order gives the priority, and the order of the layers when changes must be
+stacked. The work itself runs in parallel. Whoever does a task reads its section
+in the linked file first: it has the conditions and the proof that a change
+needs.
 
 | Task | Survey |
 | --- | --- |
@@ -165,7 +239,7 @@ state, or "nothing found", or the reason that nothing changed. Add:
   make, each with its evidence.
 
 Say what you did not check, for example a period that `ci-history` marks as
-`truncated`.
+`truncated`, or a part whose subagent failed.
 
 ## Validation of this skill
 

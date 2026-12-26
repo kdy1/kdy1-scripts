@@ -32,6 +32,9 @@ each unit as its own pull request through
 [$create-pr](../create-pr/SKILL.md). Do not merge and do not enable
 auto-merge.
 
+In both cases, this invocation authorizes comments on issues and the closure of
+issues only as [Issue tracker](references/housekeeping.md#issue-tracker) tells.
+
 This skill needs [$repair-pr](../repair-pr/SKILL.md) for Renovate pull
 requests, and `$create-pr` with its dependencies.
 
@@ -93,6 +96,7 @@ file: it has the conditions and the proof that a change needs.
 | [Meaningless tests](references/tests.md#meaningless-tests) | tools of the repository |
 | [Missing regression tests](references/tests.md#missing-regression-tests) | `fixes` |
 | [Broken external links](references/housekeeping.md#broken-external-links) | `links` |
+| [Issue tracker](references/housekeeping.md#issue-tracker) | `issues` |
 
 `<SKILL_DIR>` is the absolute path of this skill's directory. The helper
 `survey.mjs` (Node.js 20 or later, `gh`) only reads. Each command prints one
@@ -137,6 +141,7 @@ state, or "nothing found", or the reason that nothing changed. Add:
 - the CI times before and after, when you changed them;
 - each Renovate pull request that is still open, with the reason;
 - the removed tests, with the reason of each;
+- the closed issues, with the evidence comment of each;
 - the candidates that you did not prove, and the decisions that the human must
   make, each with its evidence.
 

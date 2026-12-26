@@ -12,6 +12,7 @@
 //   node survey.mjs large-files [--root DIR] [--exclude GLOB]... [--min-lines 1000] [--days 180]
 //   node survey.mjs fixes [--repo OWNER/REPO] [--days 60]
 //   node survey.mjs links [--root DIR] [--include GLOB]... [--exclude GLOB]...
+//   node survey.mjs issues [--repo OWNER/REPO]
 //
 // main-status: the state of CI on the default branch. --wait polls until no run
 //   is pending, at most this long.
@@ -28,6 +29,7 @@
 // fixes: merged bug fixes that changed no test.
 // links: external links in tracked documents that do not work. --include adds
 //   files that are not documents.
+// issues: open issues that can be resolved or duplicates.
 //
 // --exclude ignores paths, for example '*/fixtures/*'. `*` also matches `/`.
 
@@ -39,6 +41,7 @@ import { ciHistory } from './lib/ci-history.mjs';
 import { gh } from './lib/common.mjs';
 import { fixes } from './lib/fixes.mjs';
 import { duplicateHelpers } from './lib/helpers.mjs';
+import { openIssues } from './lib/issues.mjs';
 import { jobSelection } from './lib/job-selection.mjs';
 import { largeFiles } from './lib/large-files.mjs';
 import { externalLinks } from './lib/links.mjs';
@@ -108,6 +111,7 @@ const COMMANDS = {
     options: { ...ROOT, ...EXCLUDE, include: { type: 'string', multiple: true, default: [] } },
     run: (_, { root, include, exclude }) => externalLinks(resolve(root), { include, exclude }),
   },
+  issues: { options: REPO, run: (repo) => openIssues(repo) },
 };
 
 async function main([name, ...args]) {

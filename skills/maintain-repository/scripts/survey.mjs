@@ -4,6 +4,7 @@
 // Usage:
 //   node survey.mjs main-status [--repo OWNER/REPO] [--wait SECONDS]
 //   node survey.mjs ci-history [--repo OWNER/REPO] [--days 14] [--sample 10]
+//   node survey.mjs job-selection [--repo OWNER/REPO] [--root DIR] [--limit 20]
 //   node survey.mjs renovate [--repo OWNER/REPO] [--author app/renovate]
 //   node survey.mjs versions [--root DIR] [--exclude GLOB]...
 //
@@ -11,6 +12,8 @@
 //   is pending, at most this long.
 // ci-history: CI times and flaky jobs. --sample is the number of successful runs
 //   to time for each workflow and event.
+// job-selection: the rules that select CI jobs from the changed files, and the
+//   jobs of the last --limit merged pull requests.
 // renovate: open pull requests and issues of Renovate. --author is the login of
 //   a self-hosted Renovate.
 // versions: dependencies that tracked manifests declare with several versions.
@@ -23,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { ciHistory } from './lib/ci-history.mjs';
 import { gh } from './lib/common.mjs';
+import { jobSelection } from './lib/job-selection.mjs';
 import { mainStatus, waitForMain } from './lib/main-status.mjs';
 import { renovate } from './lib/renovate.mjs';
 import { declaredVersions } from './lib/versions.mjs';
@@ -58,6 +62,10 @@ const COMMANDS = {
   versions: {
     options: { ...ROOT, ...EXCLUDE },
     run: (_, { root, exclude }) => declaredVersions(resolve(root), exclude),
+  },
+  'job-selection': {
+    options: { ...REPO, ...ROOT, limit: { type: 'string', default: '20' } },
+    run: (repo, { root, limit }) => jobSelection(repo, resolve(root), positive(limit, 'limit')),
   },
 };
 

@@ -69,3 +69,42 @@ repository pins its other actions.
 Write the measured times before the change in the pull request. After its CI
 ran, compare the times. A cache shows its effect only from the second run. If
 the change does not help, revert it.
+
+## Job selection
+
+Do this only when the repository selects CI jobs or tests from the changed
+files. `job-selection` lists the lines of `.github` that can do so in `rules`.
+If the list is empty, look also for a selection script that a workflow calls.
+If there is none, this task finds nothing to do.
+
+The helper compares recent merged pull requests with their jobs:
+
+- `missed`: the job failed on the default branch after the merge, and the pull
+  request did not run it. This is the strongest evidence of a missing job. Read
+  the log: the failure can also be a flake or come from another commit.
+- `ran`, `skipped`, and `absent` (its workflow or matrix entry did not start)
+  show which jobs each set of `files` started.
+
+Then examine the rules themselves:
+
+1. For each job, find everything that it reads: the packages that it builds,
+   their dependencies inside the repository, and shared inputs such as
+   lockfiles, toolchain files, root configuration, build scripts, fixtures,
+   generated sources, and the workflow itself. Get the package graph from the
+   build tool (for example `cargo metadata` or the workspace graph), not from
+   directory names.
+2. Compare this list with the rule. Run the selection script locally with
+   sample changes when the repository has one.
+3. **A missing job:** add the missing input to the rule.
+4. **An unnecessary job:** remove an input only when you proved that the job
+   does not read it, directly or through a dependency. A missing job is much
+   worse than an unnecessary one. If you are not sure, let the job run.
+
+A change to the workflow, the selection script, or the toolchain must start all
+jobs that depend on it. A run on the default branch or in the merge queue must
+not depend on a guess that no other run checks. If a required check can be
+skipped, make sure that GitHub still gets a result for it: a workflow that a
+`paths` filter stops never reports, and blocks the pull request.
+
+In the pull request, give a table of sample changes with the jobs before and
+after.

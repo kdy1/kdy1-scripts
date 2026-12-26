@@ -41,7 +41,8 @@ requests, and `$create-pr` with its dependencies.
   skip, delete, or ignore a failing test, add a blind retry, set
   `continue-on-error`, remove a platform from a matrix, or change required
   checks, lint levels, or coverage limits. A test goes away only through
-  [Meaningless tests](references/tests.md#meaningless-tests).
+  [Meaningless tests](references/tests.md#meaningless-tests), and a job leaves
+  a selection only through [Job selection](references/ci.md#job-selection).
 - **Prove, then change.** The output of a tool is a candidate, not a proof. If
   you cannot prove a candidate, do not change it. Report it.
 - **Keep the behavior.** A public API, a supported platform or runtime version,
@@ -81,6 +82,7 @@ file: it has the conditions and the proof that a change needs.
 | [Green default branch](references/ci.md#green-default-branch) | `main-status` |
 | [Flaky CI](references/ci.md#flaky-ci) | `ci-history` |
 | [CI time](references/ci.md#ci-time) | `ci-history` |
+| [Job selection](references/ci.md#job-selection) | `job-selection` |
 | [Renovate pull requests](references/dependencies.md#renovate-pull-requests) | `renovate` |
 | [Dead code and unused dependencies](references/code.md#dead-code-and-unused-dependencies) | tools of the repository |
 | [Duplicate dependency versions](references/dependencies.md#duplicate-dependency-versions) | `versions` |

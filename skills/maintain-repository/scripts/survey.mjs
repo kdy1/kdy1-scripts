@@ -6,6 +6,7 @@
 //   node survey.mjs ci-history [--repo OWNER/REPO] [--days 14] [--sample 10]
 //   node survey.mjs job-selection [--repo OWNER/REPO] [--root DIR] [--limit 20]
 //   node survey.mjs workflows [--repo OWNER/REPO] [--root DIR]
+//   node survey.mjs advisories [--repo OWNER/REPO]
 //   node survey.mjs renovate [--repo OWNER/REPO] [--author app/renovate]
 //   node survey.mjs versions [--root DIR] [--exclude GLOB]...
 //   node survey.mjs helpers [--root DIR] [--exclude GLOB]... [--min-lines 4]
@@ -21,6 +22,8 @@
 // job-selection: the rules that select CI jobs from the changed files, and the
 //   jobs of the last --limit merged pull requests.
 // workflows: permissions, actions that are not pinned, and secrets of workflows.
+// advisories: open Dependabot alerts. `available` is false when they are disabled
+//   or this account cannot read them.
 // renovate: open pull requests and issues of Renovate. --author is the login of
 //   a self-hosted Renovate.
 // versions: dependencies that tracked manifests declare with several versions.
@@ -37,6 +40,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { advisories } from './lib/advisories.mjs';
 import { ciHistory } from './lib/ci-history.mjs';
 import { gh } from './lib/common.mjs';
 import { fixes } from './lib/fixes.mjs';
@@ -74,6 +78,7 @@ const COMMANDS = {
     run: (repo, { days, sample }) =>
       ciHistory(repo, positive(days, 'days'), positive(sample, 'sample')),
   },
+  advisories: { options: REPO, run: (repo) => advisories(repo) },
   renovate: {
     options: { ...REPO, author: { type: 'string', default: 'app/renovate' } },
     run: (repo, { author }) => renovate(repo, author),

@@ -1,7 +1,7 @@
 interface:
   display_name: "Maintain Repository"
   short_description: "Maintain CI, dependencies, code, tests, links, and issues with proof for each change"
-  default_prompt: "$labor0 Use $maintain-repository to maintain this repository: make CI on the default branch green, fix flaky jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, finish stuck Renovate PRs, remove dead code, unused dependencies, and duplicate versions, unify duplicate helpers, split large files only when clearly reasonable, remove proven meaningless tests, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence."
+  default_prompt: "$labor0 Use $maintain-repository to maintain this repository: make CI on the default branch green, fix flaky jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, fix security alerts of dependencies, finish stuck Renovate PRs, remove dead code, unused dependencies, and duplicate versions, unify duplicate helpers, split large files only when clearly reasonable, remove proven meaningless tests, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence."
 
 policy:
   allow_implicit_invocation: false

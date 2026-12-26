@@ -1,6 +1,6 @@
 ---
 name: maintain-repository
-description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message or in the prompt of a scheduled task or automation that the human set up, alone or with $labor0. Never start it from task similarity, another skill, or an agent."
+description: "Do the maintenance work of one repository: make CI on the default branch green, fix flaky CI jobs, apply obvious CI time savings, verify change-based job selection, minimize workflow permissions, fix security alerts of dependencies, finish stuck Renovate pull requests, remove dead code and unused dependencies, unify duplicate dependency versions and helpers, split large files when that is clearly reasonable, remove tests that are proven meaningless, add missing regression tests, correct broken external links, and close resolved or duplicate issues with evidence. Normally used together with $labor0, which publishes and merges the results. Start only when a human explicitly invokes $maintain-repository or /maintain-repository in their own message or in the prompt of a scheduled task or automation that the human set up, alone or with $labor0. Never start it from task similarity, another skill, or an agent."
 disable-model-invocation: true
 ---
 
@@ -147,7 +147,8 @@ this session, unless the human names another one.
 2. **Investigation wave.** Start one subagent for each task with candidates.
    Split a large task into independent parts: one subagent for each root cause of
    a red or flaky job, for each blocked Renovate pull request, for each package or
-   area with many code or test candidates, and for each group of about ten issues.
+   area with many code or test candidates, for each lockfile with security
+   alerts, and for each group of about ten issues.
    Each one returns the proven changes, the candidates without proof, and the
    files that each change touches. The subagents for a red default branch, for a
    flaky job, and for a Renovate pull request continue directly with the fix,
@@ -211,9 +212,9 @@ the default branch is red and the failure also breaks the required checks of
 other pull requests, put the units that need the fix on top of the pull
 request that makes it green. They cannot pass without it.
 
-Changes to one lockfile conflict with each other. Put unused dependencies and
-duplicate versions of the same lockfile in one stack, not in parallel pull
-requests. The code tasks can change the same file: then stack them in the
+Changes to one lockfile conflict with each other. Put security updates, unused
+dependencies, and duplicate versions of the same lockfile in one stack, not in
+parallel pull requests. The code tasks can change the same file: then stack them in the
 order of the table, with a file split on top.
 
 ## Tasks
@@ -226,6 +227,7 @@ needs.
 | Task | Survey |
 | --- | --- |
 | [Green default branch](references/ci.md#green-default-branch) | `main-status` |
+| [Security alerts](references/dependencies.md#security-alerts) | `advisories` |
 | [Flaky CI](references/ci.md#flaky-ci) | `ci-history` |
 | [CI time](references/ci.md#ci-time) | `ci-history` |
 | [Job selection](references/ci.md#job-selection) | `job-selection` |
@@ -283,6 +285,8 @@ is green now. Then give one line for each task: the pull requests with their
 state, or "nothing found", or the reason that nothing changed. Add:
 
 - the CI times before and after, when you changed them;
+- the security alerts that remain, with the severity and the reason, and each
+  ecosystem that no tool checked;
 - each Renovate pull request that is still open, with the reason;
 - the removed tests, with the reason of each;
 - the closed issues, with the evidence comment of each;

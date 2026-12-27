@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
-import { check, readJson, result, save, outside, version } from './common.mjs';
+import { check, readJson, result, save, absolute, version } from './common.mjs';
 import { snapshot, compare } from './workspace.mjs';
 import { validatePayload, images } from './payload.mjs';
 import { collect, GitHub } from './github.mjs';
@@ -36,10 +36,7 @@ export function main(args) {
   if (command === '--help') return { help: 'node add-issue.mjs snapshot|compare|validate|images|collect|preflight|refresh|recover-create|migrate-ledger|record|verify /absolute/input.json [/absolute/output.json]' };
   check(command && path && args.length <= 3, 'Expected command and absolute JSON input path');
   const input = readJson(path);
-  if (output) {
-    const repos = input.payload?.candidates?.map(c => c.workspace.baseline.repo) ?? [input.repo ?? input.baseline?.repo].filter(Boolean);
-    for (const repo of repos) outside(output, repo);
-  }
+  if (output) absolute(output);
   const value = dispatch(command, input);
   if (output) { save(output, value); return { ...result(value.status ?? 'verified', value.errors ?? []), output, ...(value.payloadHash ? { payloadHash: value.payloadHash } : {}), ...(value.baseline ? { baselineRef: value.baseline.ref } : {}) }; }
   return value;

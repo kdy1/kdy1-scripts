@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { extname } from 'node:path';
-import { absolute, check, hash, lock, outside, readJson, result, same, save, text, version } from './common.mjs';
+import { absolute, check, hash, lock, readJson, result, same, save, text, version } from './common.mjs';
 import { executionGate, images as checkImages, validateCandidateCore, validateImageFields } from './payload.mjs';
 import { compare } from './workspace.mjs';
 
@@ -416,7 +416,6 @@ export async function record(input, client) {
   const { payloadHash } = validateLinearPayload(p);
   const gate = executionGate(p, input.context); if (!gate.complete) return gate;
   const statePath = absolute(input.statePath);
-  for (const c of p.candidates) outside(statePath, c.workspace.baseline.repo);
   const release = lock(statePath); if (!release) return result('blocked', ['Recording ledger is locked by another recorder']);
   try {
     const state = existsSync(statePath) ? readJson(statePath) : { version: 1, tracker: 'linear', payloadHash, candidates: {}, history: [] };

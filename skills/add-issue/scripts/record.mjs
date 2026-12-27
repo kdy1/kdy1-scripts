@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { readLedger, saveLedger } from './ledger-storage.mjs';
-import { check, hash, lock, outside, same, result, version } from './common.mjs';
+import { absolute, check, hash, lock, same, result, version } from './common.mjs';
 import { validatePayload, executionGate, issueNumber, apiCreationRequired } from './payload.mjs';
 import { preflight, expectedValue } from './preflight.mjs';
 import { verifyRecording, exactText, reconcileImages } from './verify-recording.mjs';
@@ -35,7 +35,7 @@ function verifyOperation(p, c, client, state, id, op) {
 export function record(input, { client = new GitHub(input.payload.target), afterJournal = () => {} } = {}) {
   version(input); const p = input.payload; validatePayload(p);
   const gate = executionGate({ ...p, candidates: [] }, input.context); if (!gate.complete) return gate;
-  for (const c of p.candidates) outside(input.statePath, c.workspace.baseline.repo);
+  absolute(input.statePath);
   const release = lock(input.statePath);
   if (!release) return result('blocked', ['Recording ledger is locked; never steal a lock from an active or unverified recorder']);
   try {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readSync, renameSync, rmSync, lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { absolute, check, hash, readJson, save, version, outside, lock, result } from './common.mjs';
+import { absolute, check, hash, readJson, save, version, lock, result } from './common.mjs';
 import { validatePayload, executionGate } from './payload.mjs';
 
 // Refresh history retains complete payloads, but repeated full inline snapshots
@@ -131,7 +131,7 @@ export function saveLedger(path, ledger, { beforeCommit = () => {} } = {}) {
 export function migrateLedger(input) {
   version(input); validatePayload(input.payload);
   const gate = executionGate(input.payload, input.context); if (!gate.complete) return gate;
-  for (const c of input.payload.candidates) outside(input.statePath, c.workspace.baseline.repo);
+  absolute(input.statePath);
   const release = lock(input.statePath);
   if (!release) return result('blocked', ['Recording ledger is locked']);
   try {

@@ -1,4 +1,4 @@
-import { check, hash, lock, outside, result, version } from './common.mjs';
+import { absolute, check, hash, lock, result, version } from './common.mjs';
 import { readLedger, saveLedger } from './ledger-storage.mjs';
 import { validatePayload, executionGate, images } from './payload.mjs';
 import { compare } from './workspace.mjs';
@@ -15,7 +15,7 @@ export function recoverCreate(input, { client = new GitHub(input.payload.target)
   const gate = executionGate({ ...p, candidates: [c] }, context); if (!gate.complete) return gate;
   const auth = context.creationRetry;
   check(auth?.confirmed === true && auth.originalRecorderFinished === true && typeof auth.evidence === 'string' && auth.evidence.trim(), 'Explicit human retry authorization and finished recorder evidence required');
-  outside(input.statePath, c.workspace.baseline.repo);
+  absolute(input.statePath);
   const release = lock(input.statePath);
   if (!release) return result('blocked', ['Recording ledger is locked']);
   try {
@@ -33,7 +33,7 @@ export function recoverCreate(input, { client = new GitHub(input.payload.target)
       const proof = auth.completionResult;
       if (proof) {
         check(proof.path && proof.sha256, 'Legacy attempt requires its original completion result');
-        outside(proof.path, c.workspace.baseline.repo);
+        absolute(proof.path);
         const bytes = readFileSync(proof.path), stat = statSync(proof.path);
         check(stat.isFile() && hash(bytes) === proof.sha256, 'Completion result changed');
         const output = JSON.parse(bytes.toString('utf8'));

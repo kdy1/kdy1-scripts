@@ -32,7 +32,7 @@ node <SKILL_DIR>/scripts/merge-pr.mjs resolve-current
 
 Use the returned `url`. A lookup failure does not select another target. Ask for a target only when neither source identifies the intended PRs or when the requested scope is genuinely ambiguous. Do not ask for merge authorization again after an explicit invocation. Replace `<SKILL_DIR>` with this skill's absolute directory when running commands.
 
-For an explicitly authorized workflow handoff with merge gates, honor its narrower constraints: let the caller own readiness checks, pass its verified head through `--match-head-commit SHA`, and pass `--no-auto` when auto-merge is forbidden. Either option restricts the helper to one target. Return after the single requested layer. The caller owns dependent-stack progression and stops on failure or any pending/unverified result instead of advancing to an upper PR. These constraints do not change the default direct-invocation behavior below.
+For an explicitly authorized workflow handoff with merge gates, honor its narrower constraints: let the caller own readiness checks, pass its verified head through `--match-head-commit SHA`, and pass `--no-auto` when auto-merge is forbidden. Either option restricts the helper to one target. To merge a verified part of a stack in one request, the caller also passes each unmerged lower layer with its verified head through `--lower-layer PR_URL@SHA` (see **Stacked PRs**). Return after the single requested merge. The caller owns dependent-stack progression and stops on failure or any pending/unverified result instead of advancing to an upper PR. These constraints do not change the default direct-invocation behavior below.
 
 Once the target is identified for a direct invocation, attempt the merge immediately. Do not preflight authentication, CI, reviews, draft status, conflicts, squash support, merge queues, or head SHAs. Let GitHub enforce its merge requirements. Do not announce plans to check readiness.
 
@@ -53,7 +53,10 @@ GitHub cannot merge a PR in a stack through `gh pr merge` or the other synchrono
 - A merge request for a stack layer also merges every unmerged layer below it. Before an upper layer, the helper reads the stack. If an open lower layer is not one of the targets, the helper does not send the request and reports the PR as `unverified` with `merge.blocked` set. To merge an upper layer, pass its unmerged lower layers as targets too, in bottom-to-top order. Ask the user before you add a lower layer that the request did not identify.
 - `--no-auto` does not change the request: a stack merge is always immediate. GitHub still enforces branch protection and rules, and no bypass is possible.
 
-A handoff that passes `--match-head-commit` for a stack layer must make sure that the lower layers are merged first, because the helper refuses to merge them.
+A handoff that passes `--match-head-commit` for an upper stack layer has two options, because the helper refuses to merge lower layers that the caller did not name:
+
+- **Stacked merge (preferred):** pass the highest layer to merge as the target, and one `--lower-layer PR_URL@SHA` for each unmerged layer below it. One request merges all of them. The helper sends no request, and reports `unverified` with `merge.blocked` set, when an open lower layer is not listed or its head is not `SHA`, when a listed PR is not below the target in the stack, or when the target is not in a stack. The result covers the target only: read the state of each lower layer after the merge.
+- Merge the lower layers first, one at a time. GitHub then rebases the next layer onto the base branch. Its new head commit needs new checks and reviews.
 
 ### Retries
 

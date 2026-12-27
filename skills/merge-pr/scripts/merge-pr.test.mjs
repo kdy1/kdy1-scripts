@@ -434,6 +434,56 @@ test("an upper layer is not merged when an open lower layer is not a target", (t
   assert.match(pr.merge.error, /#1/);
 });
 
+const handoff2 = (...layers) => ["merge", url2, "--no-auto", "--match-head-commit", sha, ...layers.flatMap((layer) => ["--lower-layer", layer])];
+
+test("a stacked handoff merges its verified lower layers in one request", (t) => {
+  const run = fixture(t, [
+    pre(url2, { ...open, ...stacked(2) }),
+    stackRead([member(1), member(2)]),
+    { args: putAsync(2, ["-f", `sha=${sha}`]), json: { status: "merged", details: { sha } } },
+    { args: view(url2), json: { ...merged2, ...stacked(2) } },
+  ], stackEnv);
+  const result = run(...handoff2(`${url}@${sha}`));
+  assert.equal(result.status, 0);
+  assert.equal(result.report.results[0].outcome, "merged");
+});
+
+test("a lower layer that merged in the meantime does not block the handoff", (t) => {
+  const run = fixture(t, [
+    pre(url2, { ...open, ...stacked(2) }),
+    stackRead([member(1, "closed", "2026-10-11T00:00:00Z"), member(2)]),
+    { args: putAsync(2, ["-f", `sha=${sha}`]), json: { status: "merged", details: { sha } } },
+    { args: view(url2), json: { ...merged2, ...stacked(2) } },
+  ], stackEnv);
+  assert.equal(run(...handoff2(`${url}@${"b".repeat(40)}`)).status, 0);
+});
+
+const url3 = url.replace(/1$/, "3");
+for (const [name, layers, members, error] of [
+  ["has another head", [`${url}@${"b".repeat(40)}`], [member(1), member(2)], /not the expected commit: #1/],
+  ["is not listed", [`${url}@${sha}`], [member(1), member(3), member(2)], /not targets: #3/],
+  ["is above the target", [`${url3}@${sha}`], [member(1), member(2), member(3)], /Not a lower layer/],
+]) {
+  test(`a stacked handoff sends no request when a lower layer ${name}`, (t) => {
+    const run = fixture(t, [
+      pre(url2, { ...open, ...stacked(2) }),
+      stackRead(members),
+      { args: view(url2), json: { ...open2, ...stacked(2) } },
+    ], stackEnv);
+    const pr = run(...handoff2(...layers)).report.results[0];
+    assert.equal(pr.outcome, "unverified");
+    assert.equal(pr.merge.blocked, true);
+    assert.match(pr.merge.error, error);
+  });
+}
+
+test("lower layers are refused when the target is not in a stack", (t) => {
+  const run = fixture(t, [pre(url2), { args: view(url2), json: open2 }], stackEnv);
+  const pr = run(...handoff2(`${url}@${sha}`)).report.results[0];
+  assert.equal(pr.merge.blocked, true);
+  assert.match(pr.merge.error, /needs a PR in a stack/);
+});
+
 test("an upper layer merges after its lower layer when both are targets", (t) => {
   const run = fixture(t, [
     pre(url, { ...open, ...stacked(1) }),
@@ -498,6 +548,9 @@ for (const args of [
   ["merge", "1", "--no-auto", "--no-auto"],
   ["merge", "1", "2", "--no-auto"], ["merge", "1", "2", "--match-head-commit", sha],
   ["merge", "1", "--match-head-commit", "bad"],
+  ["merge", url, "--lower-layer", `${url}@${sha}`],
+  ["merge", url, "--match-head-commit", sha, "--lower-layer"], ["merge", url, "--match-head-commit", sha, "--lower-layer", url],
+  ["merge", url, "--match-head-commit", sha, "--lower-layer", `${url}@${sha}`, "--lower-layer", `${url}@${sha}`],
   ["merge", "--"], ["merge", "0"], ["merge", "branch"],
   ["merge", "https://github.com/owner/repo/pull/1?bad=1"],
 ]) {

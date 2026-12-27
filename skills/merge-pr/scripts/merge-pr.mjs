@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 const help = `Usage:
   node merge-pr.mjs resolve-current
   node merge-pr.mjs merge <PR_URL|number>... [--repo [HOST/]OWNER/REPO]
-      [--no-auto] [--match-head-commit SHA]
+      [--no-auto] [--match-head-commit SHA [--lower-layer PR_URL@SHA]...]
 
 Outputs JSON. Handoff options require exactly one PR.
 The caller owns authorization, target selection, readiness gates, and stack progression.
@@ -17,6 +17,9 @@ A PR in a GitHub stack cannot use gh pr merge or auto-merge. For such a PR the h
 uses the asynchronous merge API (PUT .../merge-async) with squash, polls the result
 every MERGE_PR_POLL_MS (default 2000) for up to MERGE_PR_ASYNC_TIMEOUT_MS (default
 600000), and refuses a merge that would also merge a lower layer that is not a target.
+--lower-layer authorizes one lower layer of the target's stack at that exact head SHA, so
+that one request merges the target and its lower layers. The helper refuses the merge when
+an open lower layer is not listed or has another head, or when the target is not in a stack.
 Exit code: 0 when every PR is verified merged, queued, or auto-merge pending; 1 otherwise.
 `;
 
@@ -46,7 +49,7 @@ function parseArgs(args) {
     return { command };
   }
   if (command !== "merge") throw new Error("Expected resolve-current or merge; use --help for usage");
-  const options = { command, targets: [], auto: true };
+  const options = { command, targets: [], auto: true, lowerLayers: new Map() };
   const seen = new Set();
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
@@ -67,6 +70,13 @@ function parseArgs(args) {
           options.head = value;
         }
       }
+    } else if (arg === "--lower-layer") {
+      const match = rest[++i]?.match(/^(.+)@([a-f0-9]{40})$/i);
+      const identity = match && pullRequestIdentity(match[1]);
+      if (!identity) throw new Error("Expected --lower-layer PR_URL@SHA with a full 40-character head SHA");
+      const key = identityKey(identity);
+      if (options.lowerLayers.has(key)) throw new Error(`Duplicate lower layer: ${match[1]}`);
+      options.lowerLayers.set(key, match[2].toLowerCase());
     } else {
       if (arg.startsWith("-")) throw new Error(`Unsupported option: ${arg}`);
       if (!/^[1-9][0-9]*$/.test(arg) && !pullRequestIdentity(arg)) {
@@ -79,6 +89,7 @@ function parseArgs(args) {
   if ((!options.auto || options.head) && options.targets.length !== 1) {
     throw new Error("Handoff options require exactly one PR");
   }
+  if (options.lowerLayers.size && !options.head) throw new Error("--lower-layer requires --match-head-commit");
   return options;
 }
 
@@ -171,8 +182,9 @@ function parseJson(text) {
 
 // Finds open, unmerged lower layers of the stack that are not targets of this run.
 // The asynchronous merge API also merges every such layer, so the helper refuses it.
-function unauthorizedLowerLayers(identity, stack, authorized) {
-  if (stack.position === 1) return { layers: [] };
+// lowerLayers maps the layers of --lower-layer to their expected head SHA.
+function unauthorizedLowerLayers(identity, stack, authorized, lowerLayers) {
+  if (stack.position === 1 && !lowerLayers.size) return { layers: [] };
   const read = runGh(["api", "--hostname", identity.host, `repos/${identity.repo}/stacks/${stack.number}`]);
   const members = parseJson(read.stdout)?.pull_requests;
   if (read.exitCode !== 0 || read.error || !Array.isArray(members)) {
@@ -180,10 +192,19 @@ function unauthorizedLowerLayers(identity, stack, authorized) {
   }
   const index = members.findIndex((member) => String(member?.number) === identity.number);
   if (index < 0) return { read, error: `Stack ${stack.number} does not contain #${identity.number}` };
-  const layers = members.slice(0, index)
-    .filter((member) => member?.state === "open" && member?.merged_at == null)
-    .map((member) => member.number)
-    .filter((number) => !authorized.has(identityKey({ ...identity, number: String(number) })));
+  const keyOf = (member) => identityKey({ ...identity, number: String(member?.number) });
+  const lower = members.slice(0, index);
+  const open = lower.filter((member) => member?.state === "open" && member?.merged_at == null);
+  const foreign = [...lowerLayers.keys()].filter((key) => !lower.some((member) => keyOf(member) === key));
+  if (foreign.length) {
+    return { read, refused: `Not a lower layer of #${identity.number} in stack ${stack.number}: ${foreign.join(", ")}` };
+  }
+  const moved = open.filter((member) => lowerLayers.has(keyOf(member)) && member.head?.sha?.toLowerCase() !== lowerLayers.get(keyOf(member)));
+  if (moved.length) {
+    return { read, refused: `The head of a lower stack layer is not the expected commit: ${moved.map((member) => `#${member.number} (${member.head?.sha ?? "missing"})`).join(", ")}` };
+  }
+  const layers = open.filter((member) => !authorized.has(keyOf(member)) && !lowerLayers.has(keyOf(member)))
+    .map((member) => member.number);
   return { read, layers };
 }
 
@@ -206,9 +227,9 @@ function requestMismatch(details, options, existing) {
 // synchronous merge endpoints that gh pr merge uses, and it does not support auto-merge.
 // https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously
 function mergeAsync(identity, stack, options, authorized) {
-  const guard = unauthorizedLowerLayers(identity, stack, authorized);
-  if (guard.error || guard.layers.length) {
-    const message = guard.error ?? `Merging #${identity.number} also merges lower stack layers that are not targets: ${guard.layers.map((n) => `#${n}`).join(", ")}. Pass them as targets in bottom-to-top order.`;
+  const guard = unauthorizedLowerLayers(identity, stack, authorized, options.lowerLayers);
+  if (guard.error || guard.refused || guard.layers.length) {
+    const message = guard.error ?? guard.refused ?? `Merging #${identity.number} also merges lower stack layers that are not targets: ${guard.layers.map((n) => `#${n}`).join(", ")}. Pass them as targets in bottom-to-top order.`;
     return {
       api: "merge-async", status: null, uuid: null, blocked: !guard.error,
       exitCode: guard.read?.exitCode ?? null, stdout: guard.read?.stdout ?? "",
@@ -250,7 +271,13 @@ function mergeAsync(identity, stack, options, authorized) {
 function attempt(target, options, resolved, stack, authorized) {
   let merge;
   if (stack && resolved.identity) merge = mergeAsync(resolved.identity, stack, options, authorized);
-  else {
+  else if (options.lowerLayers.size) {
+    // Without a stack, gh pr merge would merge only the target, into its own base branch.
+    merge = {
+      api: "merge-async", status: null, uuid: null, blocked: true, exitCode: null, stdout: "", stderr: "",
+      error: "--lower-layer needs a PR in a stack, but GitHub did not confirm the stack of the target",
+    };
+  } else {
     const repoArgs = options.repo ? ["--repo", options.repo] : [];
     const args = ["pr", "merge", target, "--squash"];
     if (options.auto) args.push("--auto");

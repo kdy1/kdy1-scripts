@@ -38,8 +38,11 @@
 // - wait: every failing condition is pending, or only an unaccepted CodSpeed
 //   review waits for other pending conditions. Waiting can make the pull
 //   request ready.
+// - stack_wait: all conditions pass, but another layer of its GitHub stack is
+//   not ready yet and can become ready. The layers are merged together later.
 // - hold: all conditions pass, but the pull request cannot be merged now, for
-//   example because it is a draft or a stack layer on another branch.
+//   example because it is a draft, its base is another branch, or a lower
+//   layer of its stack is not a target.
 // - skip: the pull request is merged or closed.
 // - error: a query for this pull request failed.
 //
@@ -61,6 +64,16 @@
 // has it. `waitMode` is `watch` when every pull request with the verdict
 // `wait` has `wakesWatch: true`, `script` when another pull request has the
 // verdict `wait`, and null when no pull request has it.
+//
+// `mergeBatch` lists the merges for the pull requests with the verdict `merge`.
+// Each entry is one merge request: `url` and `headSha` of the pull request to
+// merge, its `stack` number or null, and `lowerLayers` (`url` and `headSha`,
+// bottom to top) that GitHub merges in the same request. When only a part of a
+// stack is merged, GitHub rebases the next layer onto the base branch, and the
+// new head commit needs a new review and new checks. Thus the ready layers of a
+// stack wait (`stack_wait`) while the lowest layer that is not ready can still
+// become ready. When that layer cannot (a draft, or not a target, for example
+// because the agent stopped it), the ready layers below it are merged.
 //
 // `repairBatch` lists the pull requests with the verdict `repair` that can be
 // repaired at the same time: at most one of each stack. A stack is a chain of
@@ -343,6 +356,11 @@ export function shouldDisableAutoMerge(pr, verdict, checks) {
   return Object.entries(checks ?? {}).some(([name, c]) => !GITHUB_CONDITIONS.has(name) && !c.ok)
 }
 
+// The branch that a merge of the pull request changes.
+export function mergeBaseOf(pr) {
+  return pr.stack?.baseRefName ?? pr.baseRefName
+}
+
 // pr: the GraphQL pull request. checks: the four conditions.
 export function verdictOf(pr, checks) {
   if (pr.merged) return { verdict: 'skip', reasons: ['the pull request is merged'] }
@@ -357,15 +375,67 @@ export function verdictOf(pr, checks) {
   if (failing.length > 0) {
     // GitHub waits for the required checks and the merge state itself.
     const githubOnly = failing.every(([name]) => GITHUB_CONDITIONS.has(name))
-    const mergeable = !pr.isDraft && pr.baseRefName === pr.defaultBranch
+    // GitHub has no auto-merge for a pull request in a stack.
+    const mergeable = !pr.isDraft && !pr.stack && pr.baseRefName === pr.defaultBranch
     if (githubOnly && mergeable && pr.autoMergeAllowed === true && !pr.autoMergeRequest) return { verdict: 'auto_merge', reasons }
     return { verdict: 'wait', reasons }
   }
   const holds = []
   if (pr.isDraft) holds.push('the pull request is a draft')
-  if (pr.baseRefName !== pr.defaultBranch) holds.push(`the base is ${pr.baseRefName}, not the default branch ${pr.defaultBranch}`)
+  // GitHub merges every layer of a stack into the base branch of the stack.
+  const base = mergeBaseOf(pr)
+  if (base !== pr.defaultBranch) holds.push(`the base is ${base}, not the default branch ${pr.defaultBranch}`)
   if (holds.length > 0) return { verdict: 'hold', reasons: holds }
   return { verdict: 'merge', reasons: [] }
+}
+
+const pullKey = (repo, number) => `${repo}#${number}`.toLowerCase()
+
+// The verdicts of a stack layer that is not ready, but can become ready.
+const PROGRESSING = new Set(['wait', 'review_codspeed', 'repair', 'error'])
+
+// Finds the merges of this round, and prefers one merge request for all layers
+// of a GitHub stack. stacks: a map from the key of a stack to its `members`
+// (the REST pull requests, bottom to top) or an `error`. Changes the verdict
+// `merge` of a stack layer that must not be merged now.
+export function planMerges(pullRequests, stacks) {
+  const byKey = new Map(pullRequests.map((p) => [pullKey(p.repo, p.number), p]))
+  const set = (p, verdict, reason) => Object.assign(p, { verdict, reasons: [reason] })
+  const entries = new Map()
+  for (const [key, stack] of stacks) {
+    const targets = pullRequests.filter((p) => p.stack && pullKey(p.repo, p.stack.number) === key)
+    const ready = (p) => p?.verdict === 'merge'
+    if (stack.error) {
+      for (const p of targets.filter(ready)) set(p, 'error', stack.error)
+      continue
+    }
+    const layers = stack.members
+      .filter((m) => m.merged_at == null)
+      .map((m) => ({ number: m.number, sha: m.head?.sha, pr: byKey.get(pullKey(targets[0].repo, m.number)) }))
+    for (const p of targets.filter(ready)) {
+      const layer = layers.find((l) => l.pr === p)
+      if (layer?.sha === p.headSha) continue
+      set(p, 'wait', 'the stack changed while it was checked')
+      p.wakesWatch = false
+    }
+    const end = layers.findIndex((l) => !ready(l.pr))
+    const blocker = end < 0 ? null : layers[end]
+    const below = (end < 0 ? layers : layers.slice(0, end)).map((l) => l.pr)
+    const above = (end < 0 ? [] : layers.slice(end)).map((l) => l.pr).filter(ready)
+    if (blocker?.pr && PROGRESSING.has(blocker.pr.verdict)) {
+      for (const p of [...below, ...above]) set(p, 'stack_wait', `ready, but layer #${blocker.number} of the stack has the verdict ${blocker.pr.verdict}`)
+      continue
+    }
+    for (const p of above) {
+      set(p, 'hold', `the lower layer #${blocker.number} of the stack ${blocker.pr ? `has the verdict ${blocker.pr.verdict}` : 'is not a target'}`)
+    }
+    if (below.length === 0) continue
+    const top = below.at(-1)
+    entries.set(top, below.slice(0, -1).map((p) => ({ url: p.url, headSha: p.headSha })))
+  }
+  return pullRequests
+    .filter((p) => p.verdict === 'merge' && (!p.stack || entries.has(p)))
+    .map((p) => ({ url: p.url, headSha: p.headSha, stack: p.stack?.number ?? null, lowerLayers: entries.get(p) ?? [] }))
 }
 
 // True when the PR watch wakes the thread at the latest when one of the
@@ -462,6 +532,7 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: 
       number title url state isDraft merged mergeable mergeStateStatus
       headRefOid headRefName baseRefName author { login }
       autoMergeRequest { enabledAt } mergeCommit { oid }
+      stack { number baseRefName }
       commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
@@ -554,6 +625,7 @@ async function evaluatePull(target, accepted) {
     headSha: pr.headRefOid,
     mergeStateStatus: pr.mergeStateStatus,
     autoMergeEnabled: Boolean(pr.autoMergeRequest),
+    stack: pr.stack ?? null,
   }
   if (pr.merged) base.mergeCommitSha = pr.mergeCommit?.oid ?? null
   if (pr.merged || pr.state !== 'OPEN') return { ...base, ...verdictOf(pr, {}), checks: null }
@@ -563,7 +635,7 @@ async function evaluatePull(target, accepted) {
     apiAll(`repos/${target.repo}/issues/${pr.number}/reactions?content=%2B1&per_page=100`),
     apiAll(`repos/${target.repo}/issues/${pr.number}/comments?per_page=100`),
     JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${target.repo}/commits/${headSha}/check-runs?per_page=100`])).flatMap((p) => p.check_runs),
-    requiredNamesOf(target, pr.baseRefName),
+    requiredNamesOf(target, mergeBaseOf(pr)),
     workflowsUseCodspeed(target, headSha),
   ])
   let codspeed = evaluateCodspeed(configured, comments, checkRuns, headSha)
@@ -655,8 +727,23 @@ export function parseArgs(argv, now = Date.now()) {
   return { command, accepted, targets: sorted, timeout, interval }
 }
 
+// Reads each stack that has a pull request ready to merge.
+async function readStacks(pullRequests) {
+  const ready = pullRequests.filter((p) => p.verdict === 'merge' && p.stack)
+  const keys = new Map(ready.map((p) => [pullKey(p.repo, p.stack.number), p]))
+  return new Map(await mapLimit([...keys], CONCURRENCY, async ([key, p]) => {
+    try {
+      const members = JSON.parse(await api(`repos/${p.repo}/stacks/${p.stack.number}`)).pull_requests
+      if (!Array.isArray(members)) throw new Error(`cannot read the layers of stack ${p.stack.number}`)
+      return [key, { members }]
+    } catch (error) {
+      return [key, { error: error.message }]
+    }
+  }))
+}
+
 async function evaluateAll(args) {
-  return mapLimit(args.targets, CONCURRENCY, (target) =>
+  const pullRequests = await mapLimit(args.targets, CONCURRENCY, (target) =>
     evaluatePull(target, args.accepted).catch((error) => ({
       url: `https://github.com/${target.repo}/pull/${target.number}`,
       repo: target.repo,
@@ -665,6 +752,8 @@ async function evaluateAll(args) {
       reasons: [error.message],
     })),
   )
+  const mergeBatch = planMerges(pullRequests, await readStacks(pullRequests))
+  return { pullRequests, mergeBatch }
 }
 
 async function main(argv) {
@@ -676,7 +765,7 @@ async function main(argv) {
     return 2
   }
   const started = Date.now()
-  let pullRequests = await evaluateAll(args)
+  let { pullRequests, mergeBatch } = await evaluateAll(args)
   let timedOut = false
   if (args.command === 'wait') {
     for (;;) {
@@ -687,7 +776,7 @@ async function main(argv) {
         break
       }
       await sleep(Math.min(args.interval * 1000, left))
-      pullRequests = await evaluateAll(args)
+      ;({ pullRequests, mergeBatch } = await evaluateAll(args))
     }
   }
   const used = new Set(pullRequests.map((p) => p.codspeedReview?.key).filter(Boolean))
@@ -699,6 +788,7 @@ async function main(argv) {
     ...waited,
     waitMode: waitModeOf(pullRequests),
     byVerdict,
+    mergeBatch,
     ...repairBatchOf(pullRequests),
     unmatchedAcceptKeys: [...args.accepted].filter((k) => !used.has(k)),
     pullRequests,

@@ -15,6 +15,7 @@ import {
   evaluateConflict,
   parseArgs,
   parsePullUrl,
+  planMerges,
   repairBatchOf,
   reportOf,
   shouldDisableAutoMerge,
@@ -212,6 +213,69 @@ test('repairBatchOf: one repair per stack, lowest layer first', () => {
   assert.equal(repairBatchOf(cycle).repairBatch.length, 1)
 })
 
+// Layers of stack 7 from bottom to top: [number, verdict]. A null verdict is a
+// layer that is not a target.
+function stackOf(...layers) {
+  const pullRequests = layers.filter(([, verdict]) => verdict).map(([number, verdict]) => (
+    { url: `u/${number}`, repo: 'o/r', number, headSha: `s${number}`, stack: { number: 7, baseRefName: 'main' }, verdict, reasons: [] }))
+  const members = layers.map(([number]) => ({ number, state: 'open', merged_at: null, head: { sha: `s${number}` } }))
+  return { pullRequests, members, stacks: new Map([['o/r#7', { members }]]) }
+}
+const verdicts = (prs) => prs.map((p) => p.verdict)
+
+test('planMerges: one merge request for all ready layers of a stack', () => {
+  const { pullRequests, stacks } = stackOf([1, 'merge'], [2, 'merge'], [3, 'merge'])
+  const single = { url: 'u/9', repo: 'o/r', number: 9, headSha: 's9', stack: null, verdict: 'merge', reasons: [] }
+  assert.deepEqual(planMerges([...pullRequests, single], stacks), [
+    { url: 'u/3', headSha: 's3', stack: 7, lowerLayers: [{ url: 'u/1', headSha: 's1' }, { url: 'u/2', headSha: 's2' }] },
+    { url: 'u/9', headSha: 's9', stack: null, lowerLayers: [] },
+  ])
+})
+
+test('planMerges: merged lower layers are not part of the merge', () => {
+  const { pullRequests, members, stacks } = stackOf([1, null], [2, 'merge'], [3, 'merge'])
+  Object.assign(members[0], { state: 'closed', merged_at: '2026-12-27T00:00:00Z' })
+  assert.deepEqual(planMerges(pullRequests, stacks).map((m) => [m.url, m.lowerLayers.length]), [['u/3', 1]])
+})
+
+test('planMerges: ready layers wait while another layer can become ready', () => {
+  for (const verdict of ['wait', 'review_codspeed', 'repair', 'error']) {
+    const { pullRequests, stacks } = stackOf([1, 'merge'], [2, verdict], [3, 'merge'])
+    assert.deepEqual(planMerges(pullRequests, stacks), [])
+    assert.deepEqual(verdicts(pullRequests), ['stack_wait', verdict, 'stack_wait'])
+  }
+  const { pullRequests } = stackOf([1, 'stack_wait'], [2, 'wait'])
+  assert.equal(waitDone(pullRequests), false)
+})
+
+test('planMerges: merges the layers below a layer that cannot become ready', () => {
+  // A draft, and a layer that is not a target or that the agent stopped.
+  for (const blocker of ['hold', null]) {
+    const { pullRequests, stacks } = stackOf([1, 'merge'], [2, 'merge'], [3, blocker], [4, 'merge'])
+    assert.deepEqual(planMerges(pullRequests, stacks).map((m) => [m.url, m.lowerLayers.length]), [['u/2', 1]])
+    assert.equal(pullRequests.at(-1).verdict, 'hold')
+  }
+  // Never merge a lower layer that is not a target.
+  const lower = stackOf([1, null], [2, 'merge'])
+  assert.deepEqual(planMerges(lower.pullRequests, lower.stacks), [])
+  assert.match(lower.pullRequests[0].reasons[0], /#1 of the stack is not a target/)
+  // A closed layer that was not merged also blocks.
+  const closed = stackOf([1, null], [2, 'merge'])
+  closed.members[0].state = 'closed'
+  assert.deepEqual(planMerges(closed.pullRequests, closed.stacks), [])
+})
+
+test('planMerges: does not merge a stack that changed or cannot be read', () => {
+  const moved = stackOf([1, 'merge'], [2, 'merge'])
+  moved.members[0].head.sha = 'new'
+  assert.deepEqual(planMerges(moved.pullRequests, moved.stacks), [])
+  assert.deepEqual(verdicts(moved.pullRequests), ['wait', 'stack_wait'])
+  assert.equal(waitModeOf(moved.pullRequests), 'script')
+  const { pullRequests } = stackOf([1, 'merge'], [2, 'wait'])
+  assert.deepEqual(planMerges(pullRequests, new Map([['o/r#7', { error: 'x' }]])), [])
+  assert.deepEqual(verdicts(pullRequests), ['error', 'wait'])
+})
+
 test('conflict: needs a computed, mergeable state', () => {
   assert.equal(evaluateConflict('MERGEABLE', 'CLEAN').ok, true)
   assert.equal(evaluateConflict('MERGEABLE', 'UNSTABLE').ok, true)
@@ -230,6 +294,9 @@ test('verdictOf', () => {
   assert.equal(verdictOf({ ...pr, state: 'CLOSED' }, {}).verdict, 'skip')
   assert.equal(verdictOf({ ...pr, isDraft: true }, all).verdict, 'hold')
   assert.equal(verdictOf({ ...pr, baseRefName: 'stack/1' }, all).verdict, 'hold')
+  // A layer of a GitHub stack is merged into the base branch of the stack.
+  assert.equal(verdictOf({ ...pr, baseRefName: 'stack/1', stack: { number: 7, baseRefName: 'main' } }, all).verdict, 'merge')
+  assert.equal(verdictOf({ ...pr, baseRefName: 'stack/1', stack: { number: 7, baseRefName: 'dev' } }, all).verdict, 'hold')
   assert.equal(verdictOf(pr, { ...all, ci: { ok: false, detail: 'x' } }).verdict, 'repair')
   const review = { ok: false, detail: 'regressed', review: {} }
   assert.equal(verdictOf(pr, { ...all, codspeed: review }).verdict, 'review_codspeed')
@@ -262,6 +329,8 @@ test('verdictOf: auto_merge when only GitHub conditions are pending', () => {
   assert.equal(verdictOf({ ...pr, autoMergeAllowed: false }, { ...all, ci: wait }).verdict, 'wait')
   assert.equal(verdictOf({ ...pr, isDraft: true }, { ...all, ci: wait }).verdict, 'wait')
   assert.equal(verdictOf({ ...pr, baseRefName: 'stack/1' }, { ...all, ci: wait }).verdict, 'wait')
+  // GitHub has no auto-merge for a stack, also for its lowest layer.
+  assert.equal(verdictOf({ ...pr, stack: { number: 7, baseRefName: 'main' } }, { ...all, ci: wait }).verdict, 'wait')
   // Ready now: merge, not auto-merge.
   assert.equal(verdictOf(pr, all).verdict, 'merge')
 })

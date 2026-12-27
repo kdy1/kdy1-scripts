@@ -1,6 +1,6 @@
 ---
 name: merge-thread-prs
-description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one (or enable auto-merge while only its required checks run) when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs, /merge-thread-prs, $labor0, or /labor0 in their own message or in the prompt of a scheduled task or automation that the human set up."
+description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one (or enable auto-merge while only its required checks run) when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; merge the ready layers of a GitHub stack together in one stacked merge; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs, /merge-thread-prs, $labor0, or /labor0 in their own message or in the prompt of a scheduled task or automation that the human set up."
 argument-hint: "[dry run]"
 disable-model-invocation: true
 ---
@@ -31,7 +31,8 @@ requests of the thread, and no others:
   `auto_merge`, and disable auto-merge on each pull request that the check
   marks with `disableAutoMerge` (see [Auto-merge](#auto-merge)).
 - Invoke `$repair-pr` on each pull request that the check marks as `repair`,
-  in each round of the [loop](#loop).
+  in each round of the [loop](#loop), and on a stack whose merge failed because
+  it needs a rebase (see [Merge](#merge)).
 
 Do not ask for a confirmation again. When the human asks for a dry run, or
 only for a list, run the check one time and report. Do not merge, repair, or
@@ -90,22 +91,25 @@ head commit has `pending: true`. Waiting can make it pass.
   the merge state after a few tries, the condition is pending.
 
 The script prints one JSON object. `checkedAt` is the time of the check.
-`byVerdict` groups the URLs by verdict. `repairBatch` and `repairDeferred`
+`byVerdict` groups the URLs by verdict. `mergeBatch` lists the merge requests
+to send in this round (see [Merge](#merge)). `repairBatch` and `repairDeferred`
 tell which pull requests to [repair](#repair) in this round. `waitMode` tells
 how to [wait](#wait). Each item of `pullRequests` has `verdict`, `reasons`,
 `headSha`, `autoMergeEnabled`, and `checks` with `ok` and `detail` for each
-condition. A merged pull request has `mergeCommitSha`. An item has
+condition. `stack` has the `number` and `baseRefName` of the GitHub stack of
+the pull request, or is null. A merged pull request has `mergeCommitSha`. An item has
 `disableAutoMerge: true` when its auto-merge must be disabled (see
 [Auto-merge](#auto-merge)):
 
 | Verdict | Meaning | Action |
 | --- | --- | --- |
-| `merge` | All conditions pass, and the pull request is ready and targets the default branch. | [Merge](#merge) |
-| `auto_merge` | codex and codspeed pass, and each other failing condition is pending and checked by GitHub before an auto-merge (ci, conflict). The pull request is ready, targets the default branch, the repository allows auto-merge, and auto-merge is not enabled. | [Auto-merge](#auto-merge) |
+| `merge` | All conditions pass, and the pull request is ready. It targets the default branch, or it is a layer of a GitHub stack on the default branch and every unmerged layer below it also has the verdict `merge`. | [Merge](#merge) |
+| `auto_merge` | codex and codspeed pass, and each other failing condition is pending and checked by GitHub before an auto-merge (ci, conflict). The pull request is ready, is not in a GitHub stack, targets the default branch, the repository allows auto-merge, and auto-merge is not enabled. | [Auto-merge](#auto-merge) |
 | `review_codspeed` | Only the codspeed condition fails, and CodSpeed lists every regressed benchmark. | [Review the CodSpeed regressions](#review-the-codspeed-regressions) |
 | `repair` | At least one condition fails, and is not pending. `reasons` lists only those conditions. | [Repair](#repair) |
 | `wait` | Every failing condition is pending, or the CodSpeed review waits for pending conditions. | [Wait](#wait) |
-| `hold` | All conditions pass, but the pull request is a draft, or its base is not the default branch (an upper stack layer). | Report |
+| `stack_wait` | All conditions pass, but another layer of the same GitHub stack has the verdict `wait`, `review_codspeed`, `repair`, or `error`. The layers are merged together later. | None: continue with the other layers |
+| `hold` | All conditions pass, but the pull request is a draft, its base is not the default branch, or a lower layer of its GitHub stack cannot become ready (a draft, or not a target). | Report |
 | `skip` | The pull request is merged or closed. | Report |
 | `error` | A query for this pull request failed. | Report the error |
 
@@ -136,11 +140,11 @@ Stop a target (remove it from the active targets, and report it as stopped
 with the reason) when it cannot make progress:
 
 - **draft**: it has the verdict `hold` because it is a draft.
-- **base**: it has the verdict `hold` because its base is not the default
-  branch, and in two rounds one after the other, its base branch was not the
-  head branch of an active target. While a lower stack layer is active, the
+- **base**: it has the verdict `hold` because of its base or a lower layer of
+  its GitHub stack, and in two rounds one after the other, its base branch was
+  not the head branch of an active target. While a lower layer is active, the
   upper layer stays active. GitHub changes the base of the upper layer when
-  the lower layer is merged and its branch is deleted.
+  the lower layer is merged.
 - **repair without progress**: `$repair-pr` made no new commit (the head
   commit did not change), and the next check gives the verdict `repair` with
   the same reasons.
@@ -156,7 +160,10 @@ with the reason) when it cannot make progress:
 - **other repository**: it needs `$repair-pr`, but no local checkout of its
   repository exists.
 
-Do not stop a target for other reasons. A new commit from `$repair-pr`
+Do not stop a target for other reasons. The verdict `stack_wait` has no
+timeout: the rules above stop the layer that is not ready. Then the check does
+not get that layer as a target, and it gives the verdict `merge` to the ready
+layers below it. A new commit from `$repair-pr`
 starts a new attempt: count the wait time again from zero for the new head
 commit.
 
@@ -200,15 +207,24 @@ did not accept has the verdict `review_codspeed`: treat it as `repair`.
 
 ## Merge
 
-Merge each pull request with the verdict `merge`, one at a time, in the order
-of the output. For each one, invoke `$merge-pr` (in Claude Code, the `Skill`
-tool with `merge-pr`) as a handoff with these constraints:
+Send the merges of `mergeBatch`, one entry at a time, in the order of the
+output. Each entry is one merge request, for one pull request or for all ready
+layers of a GitHub stack. For each entry, invoke `$merge-pr` (in Claude Code,
+the `Skill` tool with `merge-pr`) as a handoff with these constraints:
 
-- The target is that one pull request URL.
+- The target is the `url` of the entry.
 - This skill owns the readiness checks. Pass `--match-head-commit <headSha>`
-  with the `headSha` of the check, so that GitHub merges only the checked
+  with the `headSha` of the entry, so that GitHub merges only the checked
   commit.
+- Pass `--lower-layer <url>@<headSha>` for each item of `lowerLayers`. GitHub
+  merges these layers together with the target.
 - Pass `--no-auto`: merge now, or do not merge.
+
+Prefer the stacked merge to separate merges of the layers. When only a lower
+layer is merged, GitHub rebases the next layer onto the base branch, and its
+new head commit needs a new Codex review and new checks. Thus do not merge a
+layer with the verdict `stack_wait`, and do not split an entry, except as the
+fallback below.
 
 Follow the instructions of `$merge-pr` for the merge and its verification.
 
@@ -218,13 +234,28 @@ from its error:
 - When the pull request must change, for example an earlier merge in this
   round made a conflict, do not merge it now. The next round checks it again
   and gives `repair`.
-- In other cases, merge it in another way, for example with the
-  `pull_request_merge` tool of T3 Code, or with
+- When a stacked merge failed because the history of the stack is not linear or
+  a layer needs a rebase, [repair](#repair) the lowest unmerged layer of the
+  entry in this round, also when it is not in `repairBatch`. Tell the subagent
+  to rebase the complete stack. Do not repair another layer of that stack in
+  this round.
+- When a stacked merge is `queued`, or its asynchronous request is still
+  `pending`, it did not fail. Do not send another merge. The next round checks
+  its layers again.
+- When a stacked merge failed for another cause, merge only the lowest unmerged
+  layer of the entry through `$merge-pr`, with its `headSha` and without
+  `--lower-layer`. This is the fallback: use it only after the stacked merge of
+  the entry failed. If the result says `merge.blocked`, a layer changed: do not
+  use the fallback, and let the next round check the stack again.
+- In other cases of a pull request that is not in a stack, merge it in another
+  way, for example with the `pull_request_merge` tool of T3 Code, or with
   `gh pr merge <PR_URL> --squash --match-head-commit <headSha>`. Merge only
   the `headSha` of the check. Do not use `--admin`: it skips the required
   checks of the base branch.
 
-Record each merge error for the report.
+Record each merge error for the report. The next check gives the verdict `skip`
+and the `mergeCommitSha` for each merged layer. When a stacked merge merged only
+some layers, continue with the others in the next round.
 
 ## Auto-merge
 
@@ -287,6 +318,9 @@ Give each subagent this brief:
 - Pass the user's merge or rebase instructions to `$repair-pr`. For a
   conflict, it can merge the immediate base into the branch or rebase
   the branch onto that base. Leave verified external dependents alone.
+- When a lower layer of the stack has the verdict `stack_wait`, do not change
+  that layer unless the repair needs it: a new head commit restarts its reviews
+  and checks. Give the subagent the URLs of these layers.
 - Do not merge or approve the pull request. Post only comments that
   `$repair-pr` permits.
 - Report the head commit before and after, the repaired problems and
@@ -398,8 +432,8 @@ language of the human's request. Give the number of rounds, and for each pull
 request, give the linked URL and title, and:
 
 - **Merged**: the merge commit (`mergeCommitSha`), whether GitHub merged it
-  through auto-merge, and the number of `$repair-pr` invocations before the
-  merge. For accepted CodSpeed regressions, give the regressed
+  through auto-merge or in a stacked merge (with the other layers), and the
+  number of `$repair-pr` invocations before the merge. For accepted CodSpeed regressions, give the regressed
   benchmarks and the reason that you accepted them.
 - **Closed**: the pull request was closed, not merged.
 - **Stopped**: the stop reason from the [loop](#loop), the last verdict

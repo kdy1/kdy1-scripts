@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { readLedger, saveLedger } from './ledger-storage.mjs';
-import { check, hash, lock, outside, same, result, version, text } from './common.mjs';
+import { absolute, check, hash, lock, same, result, version, text } from './common.mjs';
 import { validatePayload, executionGate, expectedValue } from './payload.mjs';
 import { preflight } from './preflight.mjs';
 import { GitHub } from './github.mjs';
@@ -21,7 +21,7 @@ export function refresh(input, { client = new GitHub(input.payload.target) } = {
   text(context.duplicateReview.evidence, 'trusted review provenance');
   check(same(without(previous, new Set(['candidates'])), without(next, new Set(['candidates']))), 'Cannot change run, repository, or account');
   check(same(previous.candidates.map(c => c.id), next.candidates.map(c => c.id)), 'Cannot add, remove, or reorder candidates');
-  for (const c of previous.candidates) outside(statePath, c.workspace.baseline.repo);
+  absolute(statePath);
   const old = previous.candidates.find(c => c.id === review.candidateId);
   const candidate = next.candidates.find(c => c.id === review.candidateId);
   check(old && candidate, 'Unknown review candidate');

@@ -387,8 +387,8 @@ test('known optional failure preserves issue; required failure reports surviving
     const s=setup(t),gh=new FakeGh();existing(s,gh);label(s,required);gh.unavailable=args=>args.includes('repos/owner/repo/issues/1/labels')&&args.includes('POST');const r=record(input(s),{client:gh.client()});assert.equal(r.status,required?'failed':'verified',JSON.stringify(r));assert.equal(r.outcomes[0].issueUrl,s.c.issueUrl);assert.equal(gh.issues.size,1);
   }
 });
-test('CLI uses structured errors, private output and rejects overwriting repository files',t=>{
-  const s=setup(t),path=join(s.dir,'input.json');save(path,{version:1,repo:s.repo});assert.throws(()=>main(['snapshot',path,join(s.repo,'output.json')]),/outside/);assert.equal(main(['snapshot',path,join(s.dir,'baseline.json')]).complete,true);
+test('CLI uses structured errors and private output',t=>{
+  const s=setup(t),path=join(s.dir,'input.json');save(path,{version:1,repo:s.repo});assert.equal(main(['snapshot',path,join(s.dir,'baseline.json')]).complete,true);
   const cli=spawnSync(process.execPath,[new URL('./add-issue.mjs',import.meta.url).pathname,'unknown',path],{encoding:'utf8'});assert.equal(cli.status,1);assert.equal(JSON.parse(cli.stdout).status,'failed');
 });
 test('CLI runs when invoked through a symlinked skill directory',t=>{
@@ -464,10 +464,6 @@ test('a corrupt retained target cannot redirect remaining metadata writes',t=>{
 test('204 assignee support and sanitized HTTP rejection status work without raw stderr exposure',()=>{
   const client=new GitHub(target,{transport:()=>({ok:true,stdout:''})});assert.equal(client.api('repos/owner/repo/assignees/tester'),null);
   const rejected=new GitHub(target,{transport:()=>({ok:false,stdout:'',httpStatus:403})});assert.throws(()=>rejected.api('repos/owner/repo/issues/1/labels','POST',{labels:['x']}),e=>e.definite===true);
-});
-test('private artifacts cannot be written through a symlink into the investigated repo',t=>{
-  const s=setup(t),path=join(s.dir,'input.json');save(path,{version:1,repo:s.repo});const alias=join(s.dir,'alias');symlinkSync(s.repo,alias);
-  assert.throws(()=>main(['snapshot',path,join(alias,'snapshot.json')]),/outside/);assert.throws(()=>record({...input(s),statePath:join(alias,'ledger.json')},{client:new FakeGh().client()}),/outside/);
 });
 
 test('existing generated image prompt is validated from retained and live published evidence',t=>{

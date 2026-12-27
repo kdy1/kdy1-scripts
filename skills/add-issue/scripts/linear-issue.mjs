@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
-import { check, readJson, result, save, outside, version } from './common.mjs';
+import { check, readJson, result, save, absolute, version } from './common.mjs';
 import { images } from './payload.mjs';
 import { KeyStore, configPath, forgetWorkspace, readConfig, readKeyFile, rememberWorkspace, resolveToken } from './linear-auth.mjs';
 import { Linear, collect, preflight, record, refresh, validateLinearPayload, verifyRecording } from './linear.mjs';
@@ -88,10 +88,7 @@ export async function main(args) {
   const [path, output] = rest;
   check(path && rest.length <= 2, 'Expected command and absolute JSON input path');
   const input = readJson(path);
-  if (output) {
-    const payload = input.payload ?? input.previousPayload;
-    for (const repo of payload?.candidates?.map(c => c.workspace.baseline.repo) ?? []) outside(output, repo);
-  }
+  if (output) absolute(output);
   const value = await dispatch(command, input);
   if (!output) return value;
   save(output, value);

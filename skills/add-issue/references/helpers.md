@@ -23,7 +23,7 @@ node scripts/add-issue.mjs images /absolute/images-input.json
 
 All inputs are JSON with `version: 1`. Every result includes `version`, `status`, `complete`, and `errors`. Exit codes: `0` verified, `1` malformed input or execution exception, `2` blocked/failed/needs-review, `3` uncertain. Per-candidate outcomes retain surviving URLs, operations, omissions, and verified attachments. An existing issue outcome performs no write.
 
-Store input, output, baselines, payloads, and the recording ledger in a private directory outside the investigated repository. Output files are written atomically with mode `0600`. With an output argument, stdout shows only a summary and file path. Without it, stdout contains the full result: use an output argument for diffs, private evidence, or issue text. Raw baselines contain diffs and must remain private; sanitize excerpts before exposing them or drafting published text. Never place secrets in payloads or evidence. Helpers do not certify redaction.
+Store input, output, baselines, payloads, and the recording ledger in a private directory that Git ignores or that lies outside the investigated repository. A private file inside the repository that Git does not ignore is an untracked file and counts as a workspace change. Output files are written atomically with mode `0600`. With an output argument, stdout shows only a summary and file path. Without it, stdout contains the full result: use an output argument for diffs, private evidence, or issue text. Raw baselines contain diffs and must remain private; sanitize excerpts before exposing them or drafting published text. Never place secrets in payloads or evidence. Helpers do not certify redaction.
 
 ## Workspace inputs
 
@@ -109,7 +109,7 @@ Verification accepts only native GitHub asset URLs read back from the exact issu
 
 `preflight`: `{version, payload, candidateId, context, state?}`. `verify`: the same shape plus `omissions?`; verification requires a state with `issueUrl` and retained operation receipts. These commands are read-only.
 
-`record`: `{version, payload, statePath, context}`. `statePath` is an absolute private ledger path outside the investigated repo. `context` is supplied by the recording agent from the current trusted session:
+`record`: `{version, payload, statePath, context}`. `statePath` is an absolute private ledger path, in a Git-ignored directory or outside the investigated repo. `context` is supplied by the recording agent from the current trusted session:
 
 ```json
 {

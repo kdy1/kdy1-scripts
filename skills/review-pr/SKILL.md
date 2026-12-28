@@ -36,6 +36,18 @@ Helpers (run them with their absolute paths):
 - Write the report in the language that the user writes in. An explicit language request takes precedence. Use English only when the user's messages contain no natural-language text, for example an invocation with only a PR URL. Keep code, paths, and quoted text unchanged.
 - Run `$review-once` by default, as step 2a says. Skip it only when the human's own message says not to run it, for example "review-once 없이" or "without review-once". If the human asks for it again later in the conversation, run it then.
 
+## Group the review thread in T3 Code
+
+In T3 Code, the coordinator groups the current thread once before step 1, whether the human invoked `$review-pr` directly or asked for a review with a PR URL. Skip this step outside T3 Code, in child tasks, and when editing or discussing the skill.
+
+Call `t3_thread_group` with the following arguments. Load the tool first if it is deferred. Omit `threadId` to target only the current thread. The fixed ID keeps reviews in one group across projects and machines.
+
+```json
+{"action":"group","group":{"id":"946df4ba-7e04-4855-80d2-d568e411523d","name":"PR Review","icon":{"kind":"lucide","name":"git-pull-request","color":"violet"}}}
+```
+
+If the thread already belongs to a group, leave it there. Never call `ungroup`. If the tool is unavailable or the call fails, continue the review and mention the reason under Limits.
+
 ## 1. Pin the PR
 
 Find the PR from the request. A PR URL is the usual input. For "this PR" without a link, run `gh pr view --json url` in the current repository; if it finds nothing, ask.

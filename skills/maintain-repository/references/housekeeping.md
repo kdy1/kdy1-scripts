@@ -112,6 +112,23 @@ If a pull request of this run resolves an issue, do not close the issue by
 hand. Put `Closes` in the pull request.
 
 When the instructions of the repository name Linear as the tracker, the survey
-does not apply. Use the Linear helper of [$add-issue](../../add-issue/SKILL.md)
-to read issues and to close resolved ones with an evidence comment
-(`linear-issue.mjs close`). It cannot mark a duplicate: report duplicates.
+does not apply. Use the Linear helper of
+[$slop-fix-issue](../../slop-fix-issue/SKILL.md#linear-issues),
+`slop-fix-issue/scripts/linear-issue.mjs`. Do not use the `linear-issue.mjs` of
+`$add-issue`: it has the same name, but it cannot close an issue. Read that
+section first, for the authentication results, the filter and the record file.
+Run the script with its absolute path:
+
+```sh
+node <skill>/scripts/linear-issue.mjs collect <workspace> <filter.json>
+node <skill>/scripts/linear-issue.mjs read <linear-issue-url>
+node <skill>/scripts/linear-issue.mjs close <linear-issue-url> <comment-file> <record-file> [completed-state-id]
+```
+
+`collect` lists the open issues, and `read` returns one issue with its comments.
+The rules for **Resolved** and **Duplicate** stay the same. For each issue that
+you close, do step 1 with `read`. Then write the comment of step 2 to a file and
+run `close`, which does steps 2 to 4. Do not post the comment or change the state
+in another way. The helper cannot mark a duplicate: report duplicates. If
+`$slop-fix-issue` or a skill that its helper needs is not installed, report the
+missing skill and the issues that you did not close.

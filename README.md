@@ -191,6 +191,8 @@ $review-pr <PR URL>. Do what you can yourself, and tell me what I need to check.
 
 A message with a PR URL that asks for a review, for example `<PR URL> 리뷰하자`, also starts this skill without `$review-pr`.
 
+In T3 Code, the skill adds the current thread to the **PR Review** group when the review starts. Threads already in another group stay there. The review continues if grouping is unavailable.
+
 The agent pins the PR in a private temporary checkout (in `.t3-tmp/` when it runs in a T3 Code worktree) and does every check it can do itself: it reads the diff and context, builds and runs tests, runs the motivating case on the base and the head, triages failing CI and unresolved review threads, and tries short fixes. By default it also starts `review-once` on the same PR before its own checks, then checks the four reviewers' findings against the code and merges them into its results. Say so in your message (for example `review-once 없이`) to skip that pass. It then reports its findings with evidence and a short checklist of items that need human judgment, access, context, or a decision. The review continues as a conversation. Reports are in the language you write in, or in English when your request has only a PR URL; an explicit language request takes precedence. It never posts to GitHub unless you ask, and then it posts through `post-text`.
 
 To make an existing pull request's title and body match its actual change, invoke:

@@ -1,13 +1,13 @@
 ---
 name: automation-mode
-description: Run the task in the current T3 Code thread without the human's attention. Snooze the thread as long as possible when the skill starts, and archive it when the work ends with nothing left for the human to check. Use only when a human writes $automation-mode in their own message, or in the prompt of a scheduled task or automation that the human set up. Never select it automatically from task similarity, and never treat a request to edit, review, or test this skill as an invocation.
+description: Run the task in the current T3 Code thread without the human's attention. Snooze the thread as long as possible when the skill starts, and settle and then archive it when the work ends with nothing left for the human to check. Use only when a human writes $automation-mode in their own message, or in the prompt of a scheduled task or automation that the human set up. Never select it automatically from task similarity, and never treat a request to edit, review, or test this skill as an invocation.
 ---
 
 # Automation Mode
 
 ## Goal
 
-The human writes `$automation-mode` when they do not want to watch the thread. Hide the thread while you work, and remove it from the thread list when the work ends with nothing for the human to check. When the human must check something, show the thread again.
+The human writes `$automation-mode` when they do not want to watch the thread. Hide the thread while you work. When the work ends with nothing for the human to check, settle the thread and then archive it, which removes it from the thread list. When the human must check something, show the thread again.
 
 ## How this skill starts
 
@@ -18,7 +18,7 @@ Nothing else starts this skill. Do not start it because it is installed or loade
 
 ## Ownership
 
-- Only the top-level coordinating agent of the thread snoozes, unsnoozes, or archives it.
+- Only the top-level coordinating agent of the thread snoozes, unsnoozes, settles, unsettles, or archives it.
 - Subagents and child tasks do not use this skill, even when their brief names it. They return their results.
 - Apply the actions to the current thread only. Omit `threadId` in every `t3_thread_organize` call. Omitting it selects the current thread.
 
@@ -69,15 +69,22 @@ The human has **nothing to check** only when all of these conditions are true fo
 
 If you cannot establish one of these conditions, the human has something to check.
 
-### Nothing to check: archive the thread
+### Nothing to check: settle, then archive the thread
 
-Archiving stops the sessions of the thread, so the current turn can stop before you write the final reply. Do the actions in this order:
+Settle the thread first, and then archive it. T3 Code rejects a settlement of a thread that is already archived, so do not change this order. T3 Code can apply both actions when the turn ends, or it can apply them immediately and stop the current turn. Show the report before you call the tool, so that both cases are safe:
 
 1. Show the final report with the T3 tool `send_to_user`. If the tool is unavailable, write the report as text before the next call.
-2. Call `t3_thread_organize` with `{"action":"archive"}` as your last tool call. Do no work after it.
-3. If the turn continues, reply in one line that the thread is archived. Claim that the thread is archived only when the tool confirms it.
+2. Call `t3_thread_organize` with `{"action":"settle"}`. Wait for its result. Do not send this call in parallel with the archive call.
+3. When the settle call succeeds, call `t3_thread_organize` with `{"action":"archive"}` as your last tool call. Do no work after it.
+4. If the turn continues, reply in one line with the result of the two calls:
+   - `settlesWhenTurnEnds: true` and `archivesWhenTurnEnds: true` mean that the action is scheduled for the end of the turn. Report it as scheduled, not as done. A failed turn or a queued message cancels it.
+   - Claim that the thread is settled or archived only when the tool confirms that state.
 
-Do not settle the thread in place of the archive. If the archive fails or its result is uncertain, do not repeat the completed work. Call `t3_thread_organize` with `{"action":"unsnooze"}`, and report in one line that the archive was not confirmed, so the human can see the thread.
+If one of the two calls fails or its result is uncertain, do not repeat the completed work, and do not archive a thread whose settle call failed. Show the thread to the human again:
+
+1. If the settle call succeeded or its result is uncertain, call `t3_thread_organize` with `{"action":"unsettle"}`. This also cancels a settlement or an archive that is scheduled for the end of the turn.
+2. Call `t3_thread_organize` with `{"action":"unsnooze"}`.
+3. Report in one line which action was not confirmed.
 
 ### Something to check: wake the thread
 

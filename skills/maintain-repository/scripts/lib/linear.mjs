@@ -1,16 +1,17 @@
-#!/usr/bin/env node
-import { readFileSync } from 'node:fs';
-import { check, version, nonempty, absolute, readJson, cli } from './helper-common.mjs';
-import { LINEAR_ID } from './issue-refs.mjs';
-// Reuse $add-issue's Linear GraphQL client and its stored API key resolution (Keychain, keyring, or key file).
-import { Linear, sameText } from '../../add-issue/scripts/linear.mjs';
-import { resolveToken } from '../../add-issue/scripts/linear-auth.mjs';
+// Linear reads, selection, and closure for linear-issue.mjs.
 
-const USAGE = 'linear-issues.mjs collect|read|close input.json';
+import { readFileSync } from 'node:fs';
+// Reuse $add-issue's Linear GraphQL client and its stored API key resolution (Keychain, keyring, or key file).
+import { Linear, sameText } from '../../../add-issue/scripts/linear.mjs';
+import { resolveToken } from '../../../add-issue/scripts/linear-auth.mjs';
+
+export function check(ok, message) { if (!ok) throw new Error(message); }
+
+const LINEAR_ID = /^[A-Z][A-Z0-9]*-[1-9]\d*$/;
 const WORKSPACE = /^[a-z0-9][a-z0-9-]*$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CLOSED = ['completed', 'canceled'];
-// The batch fixes open issues only, like `is:open` on GitHub. Linear excludes archived issues by default.
+// Only open issues can be closed, so select them only, like `is:open` on GitHub. Linear excludes archived issues by default.
 export const OPEN = { state: { type: { nin: CLOSED } } };
 const PAGE = 'query($filter:IssueFilter!,$after:String){ issues(first:100, after:$after, filter:$filter, orderBy:createdAt){ nodes { id identifier url } pageInfo { hasNextPage endCursor } } }';
 const DETAIL = `query($id:String!){ issue(id:$id){ id identifier url title description priority createdAt updatedAt completedAt canceledAt archivedAt trashed
@@ -139,7 +140,7 @@ async function close(input, client) {
   check(LINEAR_ID.test(input.identifier ?? ''), 'Expected a Linear issue identifier');
   check(UUID.test(input.commentId ?? ''), 'Expected a client comment UUID recorded before the first attempt');
   check(input.stateId === undefined || UUID.test(input.stateId), 'Invalid completed state ID');
-  const body = readFileSync(absolute(input.commentFile), 'utf8'); nonempty(body, 'evidence comment');
+  const body = readFileSync(input.commentFile, 'utf8'); check(body.trim(), 'Missing evidence comment');
   const current = async () => (await optional(client.request(STATE, { id: input.identifier })))?.issue ?? null;
   const ownComment = async () => (await optional(client.request(COMMENT, { id: input.commentId })))?.comment ?? null;
   let issue = await current();
@@ -172,7 +173,7 @@ async function close(input, client) {
 
 const commands = { collect, read, close };
 export async function run(command, input, deps = {}) {
-  check(commands[command], USAGE); version(input);
+  check(commands[command], `Unknown Linear command: ${command}`);
   check(WORKSPACE.test(input.workspace ?? ''), 'Expected the Linear workspace URL key');
   const { token, locked } = resolveToken(input.workspace, deps);
   if (!token && locked) return keyringLocked(input.workspace);
@@ -187,4 +188,3 @@ export async function run(command, input, deps = {}) {
     throw e;
   }
 }
-cli(import.meta.url, USAGE, ([command, path]) => { check(command && path, USAGE); return run(command, readJson(path)); });

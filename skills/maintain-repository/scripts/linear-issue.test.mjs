@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkPullRequest, main, parseIssueUrl } from './linear-issue.mjs';
+import { main, parseIssueUrl } from './linear-issue.mjs';
+import { run } from './lib/linear.mjs';
 
-const scratch = fn => { const dir = mkdtempSync(join(tmpdir(), 'slop-fix-issue-linear-')); return Promise.resolve().then(() => fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true })); };
+const scratch = fn => { const dir = mkdtempSync(join(tmpdir(), 'maintain-repository-linear-')); return Promise.resolve().then(() => fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true })); };
 const issue = (state = { id: 's', name: 'Todo', type: 'unstarted' }) => ({
   identifier: 'ENG-7', found: true, id: 'i', url: 'https://linear.app/acme/issue/ENG-7/slug', title: 'T', description: 'D', state,
   attachments: [{ title: 'PR', url: 'https://github.com/o/r/pull/9', sourceType: 'github' }, { title: 'Doc', url: 'https://example.invalid/doc', sourceType: 'link' }],
@@ -19,14 +20,13 @@ test('parseIssueUrl accepts slugs, query strings, and lowercase identifiers', ()
   assert.throws(() => parseIssueUrl('https://linear.app/acme/project/eng-7'), /Linear issue URL/);
 });
 
-test('read derives the closed state, linked PRs, and reference lines', async () => {
+test('read derives the closed state and linked PRs', async () => {
   const calls = [];
   const linear = async (command, input) => { calls.push([command, input]); return { version: 1, complete: true, status: 'verified', issues: [issue()] }; };
   const open = await main(['read', 'https://linear.app/acme/issue/ENG-7/slug'], { linear });
-  assert.deepEqual(calls, [['read', { version: 1, workspace: 'acme', identifiers: ['ENG-7'] }]]);
+  assert.deepEqual(calls, [['read', { workspace: 'acme', identifiers: ['ENG-7'] }]]);
   assert.equal(open.closed, false);
   assert.deepEqual(open.pullRequests, ['https://github.com/o/r/pull/9']);
-  assert.deepEqual(open.references, { closes: 'Closes ENG-7', refs: 'Ref ENG-7' });
   const done = await main(['read', 'https://linear.app/acme/issue/ENG-7'], { linear: async () => ({ status: 'verified', issues: [issue({ id: 'd', name: 'Done', type: 'completed' })] }) });
   assert.equal(done.closed, true);
 });
@@ -56,37 +56,15 @@ test('close keeps one comment ID for every attempt', () => scratch(async dir => 
   await assert.rejects(main(['close', 'https://linear.app/acme/issue/ENG-7', join(dir, 'other.md'), record], deps), /comment file/);
 }));
 
-test('collect passes the filter file to the batch helper', () => scratch(async dir => {
+test('collect passes the filter file to the Linear operations', () => scratch(async dir => {
   const file = join(dir, 'filter.json');
   writeFileSync(file, JSON.stringify({ team: { key: { eq: 'ENG' } } }));
   let seen;
   await main(['collect', 'Acme', file], { linear: async (command, input) => { seen = [command, input]; return { status: 'complete' }; } });
-  assert.deepEqual(seen, ['collect', { version: 1, workspace: 'acme', filter: { team: { key: { eq: 'ENG' } } } }]);
+  assert.deepEqual(seen, ['collect', { workspace: 'acme', filter: { team: { key: { eq: 'ENG' } } } }]);
 }));
 
-test('checkPullRequest verifies Closes and Ref layers', () => {
-  const pr = { url: 'u', title: 'feat: add the thing', headRefName: 'kdy1/thing', isDraft: false, state: 'OPEN' };
-  assert.equal(checkPullRequest({ ...pr, body: 'Text\n\nCloses ENG-7\n' }, 'ENG-7', 'closes').status, 'verified');
-  assert.equal(checkPullRequest({ ...pr, body: 'Text\n\nRef ENG-7\n' }, 'ENG-7', 'refs').status, 'verified');
-  assert.match(checkPullRequest({ ...pr, body: 'Refs ENG-7\n' }, 'ENG-7', 'refs').errors.join(), /no standalone "Ref ENG-7"/);
-  assert.match(checkPullRequest({ ...pr, body: 'Ref ENG-7\nThis fixes ENG-7\n' }, 'ENG-7', 'refs').errors.join(), /closing word/);
-  assert.match(checkPullRequest({ ...pr, headRefName: 'kdy1/eng-7-part-1', body: 'Ref ENG-7' }, 'ENG-7', 'refs').errors.join(), /head branch/);
-  assert.match(checkPullRequest({ ...pr, title: 'feat: ENG-7 part 1', body: 'Ref ENG-7' }, 'ENG-7', 'refs').errors.join(), /title/);
-  assert.match(checkPullRequest({ ...pr, isDraft: true, body: 'Closes ENG-7' }, 'ENG-7', 'closes').errors.join(), /draft/);
-  // A closing layer may name the issue in its branch; Linear links it for closure on merge.
-  assert.equal(checkPullRequest({ ...pr, headRefName: 'kdy1/eng-7', body: 'Closes ENG-7' }, 'ENG-7', 'closes').status, 'verified');
-});
-
-test('check-pr reads the PR through gh', async () => {
-  let argv;
-  const gh = args => { argv = args; return JSON.stringify({ url: 'https://github.com/o/r/pull/1', title: 't', headRefName: 'b', body: 'Closes ENG-7', isDraft: false, state: 'OPEN' }); };
-  const result = await main(['check-pr', 'https://github.com/o/r/pull/1', 'ENG-7', 'closes'], { gh });
-  assert.equal(result.status, 'verified');
-  assert.deepEqual(argv.slice(0, 3), ['pr', 'view', 'https://github.com/o/r/pull/1']);
-});
-
-test('read and close work with the slop-fix-batch Linear helper', () => scratch(async dir => {
-  const { run } = await import('../../slop-fix-batch/scripts/linear-issues.mjs');
+test('read and close work with the Linear operations', () => scratch(async dir => {
   const env = { LINEAR_API_KEY: 'lin_api_' + 'x'.repeat(40) };
   const empty = { nodes: [], pageInfo: { hasNextPage: false } };
   const states = [{ id: '00000000-0000-4000-8000-000000000901', name: 'Done', type: 'completed' }];

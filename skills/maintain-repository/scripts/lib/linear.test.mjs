@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { run, canonicalLinearIssues, teamConditions, uncoveredSubTeams, OPEN } from './linear-issues.mjs';
+import { run, canonicalLinearIssues, teamConditions, uncoveredSubTeams, OPEN } from './linear.mjs';
 
 const KEY = 'lin_api_' + 'x'.repeat(40);
 const env = { LINEAR_API_KEY: KEY };
@@ -54,12 +54,12 @@ class FakeLinear {
     throw new Error(`Unexpected query: ${query}`);
   };
 }
-const scratch = fn => { const dir = mkdtempSync(join(tmpdir(), 'linear-issues-')); return Promise.resolve().then(() => fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true })); };
+const scratch = fn => { const dir = mkdtempSync(join(tmpdir(), 'maintain-repository-linear-')); return Promise.resolve().then(() => fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true })); };
 const filter = { team: { key: { eq: 'ENG' } } };
 
-test('collect pages through the open-state filter and returns a ledger-ready selection', async () => {
+test('collect pages through the open-state filter and returns an ordered selection', async () => {
   const fake = new FakeLinear();
-  const result = await run('collect', { version: 1, workspace: 'acme', filter }, { env, fetch: fake.fetch });
+  const result = await run('collect', { workspace: 'acme', filter }, { env, fetch: fake.fetch });
   assert.equal(result.status, 'complete');
   assert.equal(result.query, `linear:acme ${JSON.stringify({ and: [filter, OPEN] })}`);
   assert.deepEqual(result.issues.map(i => [i.key, i.identifier, i.canonicalOrder, i.tracker]), [['linear.app/acme/eng-1', 'ENG-1', 0, 'linear'], ['linear.app/acme/eng-2', 'ENG-2', 1, 'linear']]);
@@ -69,9 +69,9 @@ test('collect pages through the open-state filter and returns a ledger-ready sel
 test('collect blocks a selection that changes between passes, overflows, or leaves the workspace', async () => {
   const fake = new FakeLinear(); let pages = 0;
   fake.onPage = () => { if (++pages === 3) fake.issues.reverse(); };
-  assert.match((await run('collect', { version: 1, workspace: 'acme', filter }, { env, fetch: fake.fetch })).reason, /changed during collection/);
+  assert.match((await run('collect', { workspace: 'acme', filter }, { env, fetch: fake.fetch })).reason, /changed during collection/);
   const big = new FakeLinear({ count: 11 });
-  const overflow = await run('collect', { version: 1, workspace: 'acme', filter }, { env, fetch: big.fetch });
+  const overflow = await run('collect', { workspace: 'acme', filter }, { env, fetch: big.fetch });
   assert.equal(overflow.status, 'blocked'); assert.match(overflow.reason, /exceeds 1000/);
   const other = [{ id: uuid(1), identifier: 'ENG-1', url: 'https://linear.app/other/issue/ENG-1' }];
   assert.equal(canonicalLinearIssues({ workspace: 'acme', filter }, [other, other]).complete, false);
@@ -79,27 +79,27 @@ test('collect blocks a selection that changes between passes, overflows, or leav
 
 test('a key for another workspace or a missing key asks for authentication', async () => {
   const fake = new FakeLinear({ workspace: 'other' });
-  const wrong = await run('collect', { version: 1, workspace: 'acme', filter }, { env, fetch: fake.fetch });
+  const wrong = await run('collect', { workspace: 'acme', filter }, { env, fetch: fake.fetch });
   assert.equal(wrong.authRequired, true);
-  const none = await run('read', { version: 1, workspace: 'acme', identifiers: ['ENG-1'] }, { env: {}, store: { read: () => ({ token: null, locked: false }) }, config: { default: null, workspaces: {} } });
+  const none = await run('read', { workspace: 'acme', identifiers: ['ENG-1'] }, { env: {}, store: { read: () => ({ token: null, locked: false }) }, config: { default: null, workspaces: {} } });
   assert.equal(none.authRequired, true); assert.equal(none.complete, false);
-  const locked = await run('read', { version: 1, workspace: 'acme', identifiers: ['ENG-1'] }, { env: {}, store: { read: () => ({ token: null, locked: true }) }, config: { default: null, workspaces: {} } });
+  const locked = await run('read', { workspace: 'acme', identifiers: ['ENG-1'] }, { env: {}, store: { read: () => ({ token: null, locked: true }) }, config: { default: null, workspaces: {} } });
   assert.equal(locked.keyringLocked, true); assert.equal(locked.authRequired, undefined); assert.equal(locked.complete, false);
 });
 
 test('read returns body, comments, relations, attachments and truncation', async () => {
   const fake = new FakeLinear();
   fake.comments.set(uuid(700), { id: uuid(700), url: 'c', body: 'Repro steps', issue: { id: uuid(1) } });
-  const result = await run('read', { version: 1, workspace: 'acme', identifiers: ['ENG-1'] }, { env, fetch: fake.fetch });
+  const result = await run('read', { workspace: 'acme', identifiers: ['ENG-1'] }, { env, fetch: fake.fetch });
   const [issue] = result.issues;
   assert.equal(result.status, 'verified');
   assert.deepEqual([issue.labels, issue.comments[0].body, issue.relations[0].identifier, issue.attachments[0].url, issue.truncated], [['Bug'], 'Repro steps', 'ENG-2', 'https://github.com/o/r/pull/9', ['relations']]);
-  assert.equal((await run('read', { version: 1, workspace: 'acme', identifiers: ['ENG-404'] }, { env, fetch: fake.fetch })).status, 'blocked');
+  assert.equal((await run('read', { workspace: 'acme', identifiers: ['ENG-404'] }, { env, fetch: fake.fetch })).status, 'blocked');
 });
 
 test('close posts one evidence comment, completes the issue and is idempotent', () => scratch(async dir => {
   const fake = new FakeLinear(), commentFile = join(dir, 'comment.md'); writeFileSync(commentFile, 'Resolved by abc123; tests pass.');
-  const input = { version: 1, workspace: 'acme', identifier: 'ENG-1', commentFile, commentId: uuid(800) };
+  const input = { workspace: 'acme', identifier: 'ENG-1', commentFile, commentId: uuid(800) };
   const first = await run('close', input, { env, fetch: fake.fetch });
   assert.equal(first.status, 'verified');
   assert.deepEqual(first.closure, { state: 'completed', stateName: 'Done', stateId: DONE.id, commentUrl: fake.comments.get(uuid(800)).url });
@@ -111,7 +111,7 @@ test('close posts one evidence comment, completes the issue and is idempotent', 
 
 test('close recovers a lost comment response by reading the client ID', () => scratch(async dir => {
   const fake = new FakeLinear(), commentFile = join(dir, 'comment.md'); writeFileSync(commentFile, 'Evidence');
-  const input = { version: 1, workspace: 'acme', identifier: 'ENG-1', commentFile, commentId: uuid(810) };
+  const input = { workspace: 'acme', identifier: 'ENG-1', commentFile, commentId: uuid(810) };
   // The comment is created but the response is lost.
   fake.failOn = 'commentCreate'; fake.afterFail = v => fake.comments.set(v.input.id, { id: v.input.id, url: 'lost', body: v.input.body, issue: { id: v.input.issueId } });
   assert.equal((await run('close', input, { env, fetch: fake.fetch })).status, 'verified');
@@ -125,7 +125,7 @@ test('close recovers a lost comment response by reading the client ID', () => sc
 test('close needs an explicit completed state when the team has several', () => scratch(async dir => {
   const fake = new FakeLinear(), commentFile = join(dir, 'comment.md'); writeFileSync(commentFile, 'Evidence');
   const shipped = { id: uuid(903), name: 'Shipped', type: 'completed' }; fake.states.push(shipped);
-  const input = { version: 1, workspace: 'acme', identifier: 'ENG-1', commentFile, commentId: uuid(820) };
+  const input = { workspace: 'acme', identifier: 'ENG-1', commentFile, commentId: uuid(820) };
   const blocked = await run('close', input, { env, fetch: fake.fetch });
   assert.equal(blocked.status, 'blocked'); assert.equal(blocked.completedStates.length, 2);
   assert.equal(fake.calls.filter(c => c.op === 'commentCreate').length, 0);
@@ -158,12 +158,12 @@ test('sub-teams count as selected when the filter names them or their parent', (
 test('collect blocks a team filter that omits sub-teams unless the human asked for the team alone', async () => {
   const fake = new FakeLinear();
   fake.teams = TEAMS.slice(0, 2);
-  const blocked = await run('collect', { version: 1, workspace: 'acme', filter }, { env, fetch: fake.fetch });
+  const blocked = await run('collect', { workspace: 'acme', filter }, { env, fetch: fake.fetch });
   assert.equal(blocked.status, 'blocked'); assert.equal(blocked.complete, false); assert.deepEqual(blocked.subTeams.map(t => t.key), ['AI']);
   assert.match(blocked.reason, /sub-teams.*AI/); assert.equal(fake.calls.some(c => c.op === 'issues(first:100'), false);
-  const whole = await run('collect', { version: 1, workspace: 'acme', filter: { and: [tree] } }, { env, fetch: fake.fetch });
+  const whole = await run('collect', { workspace: 'acme', filter: { and: [tree] } }, { env, fetch: fake.fetch });
   assert.equal(whole.status, 'complete');
-  const alone = await run('collect', { version: 1, workspace: 'acme', filter, subTeams: 'exclude' }, { env, fetch: new FakeLinear().fetch });
+  const alone = await run('collect', { workspace: 'acme', filter, subTeams: 'exclude' }, { env, fetch: new FakeLinear().fetch });
   assert.equal(alone.status, 'complete');
-  await assert.rejects(run('collect', { version: 1, workspace: 'acme', filter, subTeams: 'include' }, { env, fetch: fake.fetch }), /subTeams/);
+  await assert.rejects(run('collect', { workspace: 'acme', filter, subTeams: 'include' }, { env, fetch: fake.fetch }), /subTeams/);
 });

@@ -76,4 +76,4 @@ On `$use-bot-account off` or a human request to stop using the bot account, run 
 
 ## Other skills
 
-Skills that run as the bot themselves, such as `slop-fix-batch` and `static-analysis`, activate the thread with their own rules. That activation is compatible with this skill. When such a skill deactivates the thread at its end, run `activate` again if the human still wants the bot account.
+Skills that run as the bot themselves, such as `static-analysis`, activate the thread with their own rules. That activation is compatible with this skill. When such a skill deactivates the thread at its end, run `activate` again if the human still wants the bot account.

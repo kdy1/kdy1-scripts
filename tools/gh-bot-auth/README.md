@@ -1,6 +1,6 @@
 # gh-bot-auth
 
-`gh-bot-auth` makes `gh` and `git` act as a GitHub App bot in agent threads that you register, and leaves all other use of `gh` and `git` unchanged. Use it to run automations, such as `static-analysis` and `slop-fix-batch`, as a bot account instead of as your own account.
+`gh-bot-auth` makes `gh` and `git` act as a GitHub App bot in agent threads that you register, and leaves all other use of `gh` and `git` unchanged. Use it to run automations, such as `static-analysis`, as a bot account instead of as your own account.
 
 To use the bot in any agent thread on request, invoke the [`use-bot-account`](../../skills/use-bot-account) skill. It registers the thread and checks the commits before a push.
 

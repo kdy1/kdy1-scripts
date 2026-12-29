@@ -1,6 +1,6 @@
 ---
 name: merge-thread-prs
-description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one (or enable auto-merge while only its required checks run) when Codex gave it a +1, CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; merge the ready layers of a GitHub stack together in one stacked merge; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs, /merge-thread-prs, $labor0, or /labor0 in their own message or in the prompt of a scheduled task or automation that the human set up."
+description: "Repeat until every open pull request that is linked to the current thread is merged: merge each one (or enable auto-merge while only its required checks run) when Codex gave it a +1 (not needed when the Codex usage limits are reached or Codex is not configured for the repository), CodSpeed (when the repository has it) shows no regression or only small regressions that the overall improvement outweighs, every required check passed, and it has no merge conflict; merge the ready layers of a GitHub stack together in one stacked merge; invoke $repair-pr on each one with a failure; and wait while bots and checks run. Stop a pull request only when it cannot make progress. Use only when a human explicitly invokes $merge-thread-prs, /merge-thread-prs, $labor0, or /labor0 in their own message or in the prompt of a scheduled task or automation that the human set up."
 argument-hint: "[dry run]"
 disable-model-invocation: true
 ---
@@ -76,6 +76,14 @@ head commit has `pending: true`. Waiting can make it pass.
   head commit with no unresolved findings. A +1 for an older commit does not
   count. It is pending when Codex did not complete a review of the head
   commit yet, or did not put the +1 yet after a review without findings.
+  The condition passes without a review, with `waived` in its result, when
+  Codex cannot review:
+  - `usage_limit`: the latest answer of Codex on the pull request says that
+    its usage limits are reached. A completed review of the head commit still
+    decides, and a review that starts later ends the waiver.
+  - `not_configured`: Codex did nothing on the pull request in the 10 minutes
+    after its creation, and it did not comment on or review one of the latest
+    30 pull requests of the repository in the last 30 days.
 - **codspeed**: When the repository has CodSpeed (a workflow mentions
   CodSpeed, or CodSpeed reported on the head commit), the CodSpeed result
   shows no regressed benchmark, or the agent accepted the regressions (see
@@ -432,7 +440,8 @@ language of the human's request. Give the number of rounds, and for each pull
 request, give the linked URL and title, and:
 
 - **Merged**: the merge commit (`mergeCommitSha`), whether GitHub merged it
-  through auto-merge or in a stacked merge (with the other layers), and the
+  through auto-merge or in a stacked merge (with the other layers), whether
+  Codex did not review it (`waived` of the codex condition) and why, and the
   number of `$repair-pr` invocations before the merge. For accepted CodSpeed regressions, give the regressed
   benchmarks and the reason that you accepted them.
 - **Closed**: the pull request was closed, not merged.

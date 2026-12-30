@@ -23,11 +23,11 @@ def finding(priority="P1", title="Bug", **location):
 
 
 def run(findings, association="MEMBER", login="me", author="author", role=None, comment_only=None, event=None,
-        summary="The empty-input path needs a fix."):
+        summary="The empty-input path needs a fix.", fix_p3=False):
     responses = [pull(author=author, association=association), {"login": login}, FILES, pull()]
     data = {"findings": findings} if summary is None else {"summary": summary, "findings": findings}
     with mock.patch.object(post_text, "gh_api", side_effect=responses):
-        return render(data, PULL, HEAD, role, comment_only, event)
+        return render(data, PULL, HEAD, role, comment_only, event, fix_p3)
 
 
 class PolicyTests(unittest.TestCase):
@@ -229,6 +229,40 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((plan["event"], plan["policyVerdict"]), ("REQUEST_CHANGES", "Approve with changes"))
         self.assertIn("Fix the P2 items before merge. The P3 items are optional", outputs["review-body.md"])
         self.assertIn("_Optional. This does not block the merge._", json.loads(outputs["comments.json"])[0]["body"])
+
+    def test_fix_p3_makes_p3_fix_before_merge_beside_p2(self):
+        outputs, plan = run(
+            [finding("P2", "Edge"), finding("P3", "Nit", path="src/a.py", line=11), finding("P3", "Outside")],
+            association="NONE", event="REQUEST_CHANGES", fix_p3=True,
+        )
+        self.assertEqual((plan["verdict"], plan["event"], plan["p3FixBeforeMerge"]), (
+            "Request changes", "REQUEST_CHANGES", True,
+        ))
+        body = outputs["review-body.md"]
+        self.assertTrue(body.startswith(
+            "**Verdict: Request changes**\n\nThis review requests changes. "
+            "Fix the P2 items and the P3 items before merge.\n"
+        ))
+        self.assertIn("- P3 (fix before merge): 2 (1 inline)", body)
+        self.assertIn("- **P3 · Fix before merge · Outside** — the whole change", body)
+        self.assertNotIn("optional", body)
+        comment = json.loads(outputs["comments.json"])[0]["body"]
+        self.assertTrue(comment.startswith("**P3 · Fix before merge · Nit**\n\nNit details."))
+        self.assertNotIn("Optional", comment)
+        outputs, _ = run([finding("P1", "Crash"), finding("P2", "Edge"), finding("P3", "Nit")], fix_p3=True)
+        self.assertIn(
+            "Fix the blocking P0–P1 items, the P2 items, and the P3 items before merge.", outputs["review-body.md"],
+        )
+
+    def test_fix_p3_turns_an_approval_into_an_approval_with_changes(self):
+        outputs, plan = run([finding("P3", "Nit")], association="NONE", fix_p3=True)
+        self.assertEqual((plan["verdict"], plan["event"]), ("Approve with changes", "APPROVE"))
+        self.assertEqual((plan["verdictSource"], plan["policyVerdict"]), ("human", "Approve"))
+        self.assertIn(
+            "approves the pull request with changes. Fix the P3 items before merge.", outputs["review-body.md"],
+        )
+        _, plan = run([], association="NONE", fix_p3=True)
+        self.assertEqual((plan["verdict"], plan["p3FixBeforeMerge"]), ("Approve", False))
 
     def test_human_approval_overrides_a_request_for_changes(self):
         outputs, plan = run([finding("P1", "Crash"), finding("P2", "Edge")], association="NONE", event="APPROVE")

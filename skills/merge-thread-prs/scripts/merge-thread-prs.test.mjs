@@ -1,22 +1,21 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
-  CODEX_LOGIN,
   CODSPEED_APP,
   CODSPEED_LOGIN,
   applyCodspeedAccept,
-  codexReviewsRepo,
   codspeedKey,
   evaluateCi,
-  evaluateCodex,
   evaluateCodspeed,
   evaluateConflict,
-  hasCodexActivity,
+  nextDelay,
   parseArgs,
-  parsePullUrl,
   planMerges,
   repairBatchOf,
   reportOf,
@@ -30,18 +29,6 @@ import {
 const HEAD = 'd8773a000f58cf40d5cbd88741873ef0711be90c'
 const OLD = '1a60882365c1ff7fb8a32356c5f8d6973bb243af'
 const SCRIPT = fileURLToPath(new URL('./merge-thread-prs.mjs', import.meta.url))
-
-function codexState(review, updatedAt = '2026-12-10T01:19:41Z') {
-  const state = { code_review: review, security_review: { commit_sha: null, status: null } }
-  return {
-    user: { login: CODEX_LOGIN },
-    updated_at: updatedAt,
-    body: `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${JSON.stringify(state)} -->\n\n<details>`,
-  }
-}
-
-const clean = { commit_sha: HEAD, has_any_findings: false, has_unresolved_findings: false, status: 'completed' }
-const plusOne = [{ content: '+1', user: { login: CODEX_LOGIN } }]
 
 const REGRESSED = '| ❌ | [`` image/compare[P7] ``](https://app.codspeed.io/o/r/runs/1?uri=benches%2Fimage.rs%3A%3Acompare) | 1.5 ms | 1.6 ms | -9.45% |'
 const IMPROVED = '| ⚡ | [`` parse/large ``](https://app.codspeed.io/o/r/runs/1?uri=benches%2Fparse.rs%3A%3Alarge) | 10 ms | 5 ms | +100% |'
@@ -63,95 +50,6 @@ function codspeedComment(lines, commit = HEAD.slice(0, 7)) {
 function run(overrides = {}) {
   return { id: 1, name: 'build', head_sha: HEAD, status: 'completed', conclusion: 'success', ...overrides }
 }
-
-test('parsePullUrl accepts only pull request URLs', () => {
-  assert.deepEqual(parsePullUrl('https://github.com/o/r/pull/12'), { owner: 'o', name: 'r', repo: 'o/r', number: 12 })
-  assert.equal(parsePullUrl('https://github.com/o/r/pull/12/files').number, 12)
-  assert.equal(parsePullUrl('https://github.com/o/r/issues/12'), null)
-  assert.equal(parsePullUrl('12'), null)
-})
-
-test('codex: needs a +1 and a clean review of the head commit', () => {
-  assert.equal(evaluateCodex(plusOne, [codexState(clean)], HEAD).ok, true)
-  assert.equal(evaluateCodex([], [codexState(clean)], HEAD).ok, false)
-  assert.equal(evaluateCodex([{ content: '+1', user: { login: 'someone' } }], [codexState(clean)], HEAD).ok, false)
-  assert.match(evaluateCodex(plusOne, [codexState({ ...clean, commit_sha: OLD })], HEAD).detail, /not the head/)
-  assert.equal(evaluateCodex(plusOne, [codexState({ ...clean, has_unresolved_findings: true })], HEAD).ok, false)
-  assert.equal(evaluateCodex(plusOne, [], HEAD).ok, false)
-  // The latest review state decides.
-  const states = [codexState({ ...clean, commit_sha: OLD }, '2026-12-10T02:00:00Z'), codexState(clean, '2026-12-10T01:00:00Z')]
-  assert.equal(evaluateCodex(plusOne, states, HEAD).ok, false)
-})
-
-test('codex: a review that is not finished on the head commit is pending', () => {
-  // Codex did not review the head commit yet.
-  assert.equal(evaluateCodex(plusOne, [codexState({ ...clean, commit_sha: OLD })], HEAD).pending, true)
-  assert.equal(evaluateCodex([], [], HEAD).pending, true)
-  assert.equal(evaluateCodex(plusOne, [codexState({ ...clean, status: 'in_progress' })], HEAD).pending, true)
-  // A clean review without the +1 yet.
-  assert.equal(evaluateCodex([], [codexState(clean)], HEAD).pending, true)
-  // Findings on the head commit need a repair.
-  assert.equal(evaluateCodex([], [codexState({ ...clean, has_unresolved_findings: true })], HEAD).pending, undefined)
-  assert.equal(evaluateCodex(plusOne, [], HEAD).pending, undefined)
-})
-
-function codexComment(body, createdAt) {
-  return { user: { login: CODEX_LOGIN }, created_at: createdAt, updated_at: createdAt, body }
-}
-
-const LIMITS = [
-  'You have reached your Codex usage limits for code reviews. You can see your limits in the [Codex usage dashboard](https://chatgpt.com/codex/cloud/settings/usage).',
-  'Codex usage limits have been reached for code reviews. Please check with the admins of this repo to increase the limits by adding credits.',
-]
-const SETUP = 'To use Codex here, [create an environment for this repo](https://chatgpt.com/codex/cloud/settings/environments).'
-
-test('codex: a usage limit waives the review', () => {
-  const failed = codexState({ ...clean, has_any_findings: true, has_unresolved_findings: true, status: 'failed' }, '2026-12-10T01:00:00Z')
-  // A failed review without the notice is not waived.
-  assert.equal(evaluateCodex([], [failed], HEAD).pending, true)
-  for (const body of LIMITS) {
-    const notice = codexComment(body, '2026-12-10T01:00:02Z')
-    const result = evaluateCodex([], [failed, notice], HEAD)
-    assert.deepEqual([result.ok, result.waived], [true, 'usage_limit'])
-    assert.equal(evaluateCodex([], [notice], HEAD).ok, true)
-    // Codex does not answer each new commit.
-    const old = codexState({ ...clean, commit_sha: OLD }, '2026-12-10T01:00:00Z')
-    assert.equal(evaluateCodex([], [old, notice], HEAD).waived, 'usage_limit')
-    // Codex started a review after the notice.
-    const running = codexState({ ...clean, status: 'in_progress' }, '2026-12-10T02:00:00Z')
-    assert.equal(evaluateCodex([], [running, notice], HEAD).pending, true)
-    // A completed review of the head commit decides.
-    const findings = codexState({ ...clean, has_unresolved_findings: true }, '2026-12-10T01:00:00Z')
-    assert.equal(evaluateCodex([], [findings, notice], HEAD).ok, false)
-    // Only a notice from Codex counts, and only as the start of the comment.
-    assert.equal(evaluateCodex([], [failed, { ...notice, user: { login: 'someone' } }], HEAD).ok, false)
-    assert.equal(evaluateCodex([], [failed, { ...notice, body: `The text "${body}" is wrong` }], HEAD).ok, false)
-  }
-})
-
-test('codex: a repository without Codex reviews waives the review', () => {
-  const result = evaluateCodex([], [], HEAD, false)
-  assert.deepEqual([result.ok, result.waived], [true, 'not_configured'])
-  // A setup notice is not a review.
-  assert.equal(evaluateCodex([], [codexComment(SETUP, '2026-12-10T01:00:00Z')], HEAD, false).ok, true)
-  // Codex works on this pull request.
-  const eyes = [{ content: 'eyes', user: { login: CODEX_LOGIN } }]
-  assert.equal(hasCodexActivity(eyes, []), true)
-  assert.equal(evaluateCodex(eyes, [], HEAD, false).pending, true)
-  assert.equal(evaluateCodex([], [codexState({ ...clean, commit_sha: OLD })], HEAD, false).pending, true)
-})
-
-test('codexReviewsRepo: Codex answered a recent pull request', () => {
-  const now = Date.parse('2026-12-30T00:00:00Z')
-  const pull = (login, body, createdAt = '2026-12-20T00:00:00Z') => ({ createdAt, comments: { nodes: [{ author: { login }, body }] }, reviews: { nodes: [] } })
-  const codex = 'chatgpt-codex-connector'
-  assert.equal(codexReviewsRepo([], now), false)
-  assert.equal(codexReviewsRepo([pull('someone', 'x'), pull(codex, LIMITS[0])], now), true)
-  assert.equal(codexReviewsRepo([pull(codex, SETUP)], now), false)
-  assert.equal(codexReviewsRepo([pull(codex, LIMITS[0], '2026-10-01T00:00:00Z')], now), false)
-  const reviewed = { createdAt: '2026-12-20T00:00:00Z', comments: { nodes: [] }, reviews: { nodes: [{ author: { login: codex }, body: 'Codex Review' }, { author: null, body: '' }] } }
-  assert.equal(codexReviewsRepo([reviewed], now), true)
-})
 
 test('reportOf parses regressions and improvements', () => {
   const report = reportOf(['`❌ 1` regressed benchmark', '`⚡ 1` improved benchmark', REGRESSED, IMPROVED].join('\n'))
@@ -448,4 +346,63 @@ test('the CLI rejects wrong arguments with exit code 2', () => {
   const result = spawnSync(process.execPath, [SCRIPT, 'check'], { encoding: 'utf8' })
   assert.equal(result.status, 2)
   assert.match(result.stderr, /usage/)
+})
+
+test('wait checks again when a Codex request is due', () => {
+  const now = Date.parse('2026-12-30T00:00:00Z')
+  const at = (seconds, fields = { due: false }) => ({ codexRequest: { at: new Date(now + seconds * 1000).toISOString(), ...fields } })
+  assert.equal(nextDelay([{}, at(100)], 3600_000, 3000_000, now), 100_000)
+  assert.equal(nextDelay([at(100)], 30_000, 3000_000, now), 30_000)
+  assert.equal(nextDelay([at(100)], 3600_000, 20_000, now), 20_000)
+  // No busy loop, also when the request is due but was not sent.
+  assert.equal(nextDelay([at(0.1)], 3600_000, 3000_000, now), 5000)
+  const unsent = [at(-100, { due: true }), { codexRequest: { blocked: 'x' } }, { codexRequest: { error: 'x' } }]
+  assert.equal(nextDelay(unsent, 3600_000, 3000_000, now), 3000_000)
+  // The time passed after the evaluation of the pull request, for example while
+  // the other pull requests were evaluated. Only a new evaluation can send it.
+  assert.equal(nextDelay([at(-1)], 3600_000, 3000_000, now), 5000)
+  assert.equal(nextDelay([at(0)], 3600_000, 3000_000, now), 5000)
+  assert.equal(nextDelay([at(-1, { requested: true })], 3600_000, 3000_000, now), 5000)
+  assert.equal(nextDelay([at(-1)], 3600_000, 2000, now), 2000)
+})
+
+test('parseArgs: --request-codex', () => {
+  const url = 'https://github.com/o/r/pull/1'
+  assert.equal(parseArgs(['check', url]).requestCodex, false)
+  assert.equal(parseArgs(['check', '--request-codex', url]).requestCodex, true)
+  assert.equal(parseArgs(['wait', '--interval', '60', '--request-codex', url]).requestCodex, true)
+})
+
+test('check does not count the Codex requests for a previous head commit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'merge-thread-prs-'))
+  try {
+    writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node
+const args = process.argv.slice(2).join(' ')
+const out = (value) => console.log(JSON.stringify(value))
+const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString()
+const request = (minutes) => ({ user: { login: 'me' }, created_at: ago(minutes), updated_at: ago(minutes), body: '@codex review' })
+if (args.includes('viewer')) out({ data: { viewer: { login: 'me' } } })
+else if (args.includes('pullRequests(first')) out({ data: { repository: { pullRequests: { nodes: [{ createdAt: ago(60), comments: { nodes: [{ body: 'x', author: { login: 'chatgpt-codex-connector' } }] }, reviews: { nodes: [] } }] } } } })
+else if (args.includes('graphql')) out({ data: { repository: { defaultBranchRef: { name: 'main' }, autoMergeAllowed: false, pullRequest: {
+  number: 1, title: 't', url: 'https://github.com/o/r/pull/1', state: 'OPEN', isDraft: false, merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+  headRefOid: '${HEAD}', headRefName: 'fix/a', headRepository: { nameWithOwner: 'fork/r' }, baseRefName: 'main', createdAt: ago(60), timelineItems: { nodes: [] },
+  commits: { nodes: [{ commit: { oid: '${HEAD}', committedDate: ago(60), checkSuites: { nodes: [] } } }] },
+} } } })
+else if (args.includes('repos/fork/r/activity') && args.includes('ref=refs%2Fheads%2Ffix%2Fa')) out([{ after: '${HEAD}', timestamp: ago(10) }])
+else if (args.includes('/comments')) out([[request(40), request(30)]])
+else if (args.includes('/check-runs')) out([{ check_runs: [] }])
+else if (args.includes('/branches/main') && !args.includes('/rules/')) out({})
+else if (args.includes('--paginate')) out([[]])
+else if (args.includes('/contents/')) out([])
+else process.exit(1)
+`)
+    chmodSync(join(dir, 'gh'), 0o755)
+    const env = { ...process.env, PATH: dir + delimiter + process.env.PATH }
+    const result = spawnSync(process.execPath, [SCRIPT, 'check', 'https://github.com/o/r/pull/1'], { env, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr + result.stdout)
+    const [pull] = JSON.parse(result.stdout).pullRequests
+    assert.deepEqual([pull.verdict, pull.codexRequest.due], ['wait', true])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

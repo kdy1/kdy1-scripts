@@ -30,13 +30,15 @@ requests of the thread, and no others:
 - Enable auto-merge on each pull request that the check marks as
   `auto_merge`, and disable auto-merge on each pull request that the check
   marks with `disableAutoMerge` (see [Auto-merge](#auto-merge)).
+- Post the comment `@codex review` on each pull request that Codex does not
+  review (see [Codex requests](#codex-requests)).
 - Invoke `$repair-pr` on each pull request that the check marks as `repair`,
   in each round of the [loop](#loop), and on a stack whose merge failed because
   it needs a rebase (see [Merge](#merge)).
 
 Do not ask for a confirmation again. When the human asks for a dry run, or
-only for a list, run the check one time and report. Do not merge, repair, or
-wait.
+only for a list, run the check one time without `--request-codex` and report.
+Do not merge, repair, or wait.
 
 Run the loop in this conversation. Wait only as [Wait](#wait) tells: with
 the PR watch of T3 Code, or with the `wait` command of the script. Do not
@@ -62,11 +64,13 @@ Replace `<SKILL_DIR>` with the absolute path of this skill's directory. Give
 the URL of each target:
 
 ```sh
-node <SKILL_DIR>/scripts/merge-thread-prs.mjs check <PR_URL>...
+node <SKILL_DIR>/scripts/merge-thread-prs.mjs check --request-codex <PR_URL>...
 ```
 
-The script only reads. It checks these conditions on the head commit of each
-open pull request:
+The script only reads, except that `--request-codex` posts the
+[Codex requests](#codex-requests). It uses a module of `$repair-pr`, so
+`repair-pr` must be installed next to this skill. It checks these conditions on
+the head commit of each open pull request:
 
 A condition that fails only because a bot or a check has not finished on the
 head commit has `pending: true`. Waiting can make it pass.
@@ -74,8 +78,10 @@ head commit has `pending: true`. Waiting can make it pass.
 - **codex**: `chatgpt-codex-connector[bot]` put a +1 reaction on the pull
   request, and its review state says that Codex completed the review of the
   head commit with no unresolved findings. A +1 for an older commit does not
-  count. It is pending when Codex did not complete a review of the head
-  commit yet, or did not put the +1 yet after a review without findings.
+  count. In place of the +1, Codex can answer a review request for the head
+  commit with "Didn't find any major issues". It is pending when Codex did not
+  complete a review of the head commit yet, or did not give one of these
+  answers yet after a review without findings.
   The condition passes without a review, with `waived` in its result, when
   Codex cannot review:
   - `usage_limit`: the latest answer of Codex on the pull request says that
@@ -107,7 +113,8 @@ how to [wait](#wait). Each item of `pullRequests` has `verdict`, `reasons`,
 condition. `stack` has the `number` and `baseRefName` of the GitHub stack of
 the pull request, or is null. A merged pull request has `mergeCommitSha`. An item has
 `disableAutoMerge: true` when its auto-merge must be disabled (see
-[Auto-merge](#auto-merge)):
+[Auto-merge](#auto-merge)), and `codexRequest` when Codex did not review it yet
+(see [Codex requests](#codex-requests)):
 
 | Verdict | Meaning | Action |
 | --- | --- | --- |
@@ -126,13 +133,34 @@ that at least one pull request has the `error` verdict. Exit code 2 means
 that the arguments are wrong. Do not decide a verdict in another way, and do
 not merge a pull request that the script did not mark as `merge`.
 
+### Codex requests
+
+Sometimes Codex does not review a head commit, for example after a push. With
+`--request-codex`, `check` and `wait` post the comment `@codex review` on a pull
+request with the verdict `wait` when Codex did nothing for 5 minutes, or when its
+review of the head commit runs for 30 minutes. The script posts at most two
+requests for one head commit, and none when Codex cannot review or the pull
+request is a draft. The comment comes from the human account of `gh`, also when
+`$use-bot-account` is active, because Codex refuses requests from a bot. All
+other GitHub writes stay on the bot account. `wait` checks again at the time that
+a request is due, so do not wait or post the comment yourself.
+
+`codexRequests` lists the comments that this command posted. The `codexRequest`
+of a pull request can also have:
+
+- `at`: the time from which the next request is due.
+- `blocked`: a request does not help, for example because Codex refused the
+  request of this account, or `gh` has no human account. Continue the loop, and
+  give this reason in the report if the pull request stops.
+- `error`: GitHub did not accept the comment. Continue the loop.
+
 ## Loop
 
 Keep a list of the active targets: at the start, all targets. Do one round
 after the other, until no target is active:
 
-1. Run the check on the active targets. Add one `--accept-codspeed` option
-   for each key that you accepted in this run. A key matches only the same
+1. Run the check on the active targets with `--request-codex`. Add one
+   `--accept-codspeed` option for each key that you accepted in this run. A key matches only the same
    head commit and regressions, so an old key does no harm. After a wait with
    the `wait` command, use its output as this check.
 2. Remove each target with the verdict `skip` (merged or closed) from the
@@ -203,7 +231,7 @@ Then run the check again with all targets, and with one `--accept-codspeed`
 option for each pull request whose regressions you accepted:
 
 ```sh
-node <SKILL_DIR>/scripts/merge-thread-prs.mjs check --accept-codspeed <key> <PR_URL>...
+node <SKILL_DIR>/scripts/merge-thread-prs.mjs check --request-codex --accept-codspeed <key> <PR_URL>...
 ```
 
 Use only the `key` of `codspeedReview` from this round. The key changes when
@@ -330,7 +358,7 @@ Give each subagent this brief:
   that layer unless the repair needs it: a new head commit restarts its reviews
   and checks. Give the subagent the URLs of these layers.
 - Do not merge or approve the pull request. Post only comments that
-  `$repair-pr` permits.
+  `$repair-pr` permits. Skip its Codex request step: the loop does it.
 - Report the head commit before and after, the repaired problems and
   commits, the thread outcomes, and what was not repaired.
 
@@ -387,12 +415,12 @@ than the [wait timeout](#loop) of the targets:
    accepted keys, and the deadline as an ISO 8601 time:
 
    ```sh
-   node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait --interval 3600 --deadline <time> [--accept-codspeed <key>]... <PR_URL>...
+   node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait --request-codex --interval 3600 --deadline <time> [--accept-codspeed <key>]... <PR_URL>...
    ```
 
-   The guard checks the targets one time at the start and one time at the
-   deadline. Give the background command a timeout that is longer than the
-   time to the deadline.
+   The guard checks the targets one time at the start, at each time that a
+   Codex request is due, and one time at the deadline. Give the background
+   command a timeout that is longer than the time to the deadline.
 4. End your turn with one short line that names the targets that wait and
    their pending conditions. Do not report the results yet.
 5. When you wake up, start the next round of the [loop](#loop):
@@ -403,7 +431,7 @@ than the [wait timeout](#loop) of the targets:
    A wake does not decide a verdict. If the next message is from the human,
    answer it first, and continue the loop unless the human stops it.
 
-While it sleeps, the watch uses no tokens, and the guard makes no GitHub
+While they sleep, the watch uses no tokens, and the guard makes no GitHub
 queries.
 
 ### Wait with the script
@@ -412,7 +440,7 @@ Use this when you cannot [wait with the PR watch](#wait-with-the-pr-watch). Run
 the `wait` command with all active targets and the accepted keys:
 
 ```sh
-node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait [--accept-codspeed <key>]... <PR_URL>...
+node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait --request-codex [--accept-codspeed <key>]... <PR_URL>...
 ```
 
 The command checks the targets again every 30 seconds. It returns when no
@@ -441,15 +469,17 @@ request, give the linked URL and title, and:
 
 - **Merged**: the merge commit (`mergeCommitSha`), whether GitHub merged it
   through auto-merge or in a stacked merge (with the other layers), whether
-  Codex did not review it (`waived` of the codex condition) and why, and the
+  Codex did not review it (`waived` of the codex condition) and why, the number
+  of `@codex review` comments that this run posted, and the
   number of `$repair-pr` invocations before the merge. For accepted CodSpeed regressions, give the regressed
   benchmarks and the reason that you accepted them.
 - **Closed**: the pull request was closed, not merged.
 - **Stopped**: the stop reason from the [loop](#loop), the last verdict
-  reasons, the last merge error if any, the final head SHA, whether its
-  auto-merge is still enabled, and a
-  summary of the `$repair-pr` results: the repaired problems and commits, the
-  resolved threads, and what it did not repair.
+  reasons, the posted `@codex review` comments and the `blocked` or `error` of
+  `codexRequest` if any, the last merge error if any, the final head SHA,
+  whether its auto-merge is still enabled, and a summary of the `$repair-pr`
+  results: the repaired problems and commits, the resolved threads, and what
+  it did not repair.
 
 For a dry run, list each pull request with its verdict and reasons in place
 of the results.

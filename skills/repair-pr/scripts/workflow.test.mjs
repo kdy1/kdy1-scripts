@@ -101,7 +101,9 @@ else if (a[0] === 'api') {
 } else fail('unexpected gh: '+a.join(' '));
 `, { mode: 0o755 });
   // Intercept only remote publication; every local Git operation is real.
-  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+  // `which git` can give a wrapper that looks for the next git in PATH, for example
+  // the shim of gh-bot-auth. It would find this fake git again, without an end.
+  const realGit = join(git('--exec-path'), 'git');
   writeFileSync(join(bin, 'git'), `#!${process.execPath}
 const fs=require('node:fs'), cp=require('node:child_process');
 const a=process.argv.slice(2), file=process.env.REPAIR_TEST_DATA;

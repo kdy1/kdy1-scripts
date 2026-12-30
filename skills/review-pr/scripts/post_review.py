@@ -38,6 +38,11 @@ no P0–P2 finding makes the P3 findings the items to fix before merge, and they
 are labelled that way. A human approval with P0–P2 findings is "Approve with
 changes". The plan shows the policy verdict beside the chosen one.
 
+`--fix-p3` records the human's request that the P3 findings are fixed before
+merge too, whatever the other priorities are. The P3 findings are then labelled
+"Fix before merge", and an "Approve" verdict becomes "Approve with changes". It
+does not change a priority or the event.
+
 When GitHub does not allow the event (the authenticated account wrote the pull
 request), or `--comment-only` is given (the human asked for a comment-only
 review, or confirmed it for repository rules that forbid the event), the event
@@ -158,9 +163,15 @@ def human_verdict(event, findings):
     return "approve-with-changes" if blocking else "approve"
 
 
-def p3_blocks(verdict, findings):
-    """True when the review requests changes and only P3 findings can be the reason."""
+def p3_blocks(verdict, findings, fix_p3=False):
+    """True when the P3 findings must be fixed before merge.
+
+    This is so when the human asked for it (`fix_p3`), or when the review
+    requests changes and only P3 findings can be the reason.
+    """
     priorities = {item["priority"] for item in findings}
+    if fix_p3 and "P3" in priorities:
+        return True
     return verdict == "request-changes" and not priorities & {"P0", "P1", "P2"}
 
 
@@ -168,31 +179,36 @@ def verdict_name(verdict):
     return VERDICTS[verdict][0]
 
 
-def verdict_text(verdict, findings):
+def fix_items(priorities, blocking_p3, p0_p1):
+    """Name the groups of findings to fix before merge, joined with "and"."""
+    items = []
+    if priorities & {"P0", "P1"}:
+        items.append(p0_p1)
+    if "P2" in priorities:
+        items.append("the P2 items")
+    if blocking_p3 and "P3" in priorities:
+        items.append("the P3 items")
+    if len(items) > 2:
+        return f"{', '.join(items[:-1])}, and {items[-1]}"
+    return " and ".join(items)
+
+
+def verdict_text(verdict, findings, blocking_p3=False):
     priorities = {item["priority"] for item in findings}
     if verdict == "request-changes":
-        if p3_blocks(verdict, findings):
-            if findings:
-                return "This review requests changes. Fix the P3 items before merge."
+        if not findings:
             return "This review requests changes."
-        items = []
-        if priorities & {"P0", "P1"}:
-            items.append("the blocking P0–P1 items")
-        if "P2" in priorities:
-            items.append("the P2 items")
-        text = f"This review requests changes. Fix {' and '.join(items)} before merge."
+        text = f"This review requests changes. Fix {fix_items(priorities, blocking_p3, 'the blocking P0–P1 items')} before merge."
     elif verdict == "approve-with-changes":
-        items = []
-        if priorities & {"P0", "P1"}:
-            items.append("the P0–P1 items")
-        if "P2" in priorities:
-            items.append("the P2 items")
-        text = f"This review approves the pull request with changes. Fix {' and '.join(items)} before merge."
+        text = (
+            "This review approves the pull request with changes. "
+            f"Fix {fix_items(priorities, blocking_p3, 'the P0–P1 items')} before merge."
+        )
     elif findings:
         return "This review approves the pull request. The P3 items are optional and do not block the merge."
     else:
         return "This review approves the pull request. It found no problems in the reviewed scope."
-    if "P3" in priorities:
+    if "P3" in priorities and not blocking_p3:
         text += " The P3 items are optional and do not block the merge."
     return text
 
@@ -253,7 +269,7 @@ def place(findings, files, blocking_p3=False):
 
 
 def render_body(summary, head, verdict, findings, inline, body, note, blocking_p3=False):
-    parts = [f"**Verdict: {verdict_name(verdict)}**", "", verdict_text(verdict, findings), ""]
+    parts = [f"**Verdict: {verdict_name(verdict)}**", "", verdict_text(verdict, findings, blocking_p3), ""]
     if summary:
         parts += [summary, ""]
     parts.append(f"Reviewed commit: `{head}`")
@@ -280,7 +296,7 @@ def render_body(summary, head, verdict, findings, inline, body, note, blocking_p
     return "\n".join(parts) + "\n"
 
 
-def render(data, url, head, author=None, comment_only=None, event=None):
+def render(data, url, head, author=None, comment_only=None, event=None, fix_p3=False):
     target = post_text.parse_pull_target(url)
     if not SHA.fullmatch(head):
         raise ValueError("Provide the full or abbreviated SHA of the reviewed commit.")
@@ -310,7 +326,10 @@ def render(data, url, head, author=None, comment_only=None, event=None):
     role, source = author_role(pull, author)
     policy = choose_verdict(findings, role)
     verdict = policy if event is None else human_verdict(event, findings)
-    blocking_p3 = p3_blocks(verdict, findings)
+    blocking_p3 = p3_blocks(verdict, findings, fix_p3)
+    if blocking_p3 and verdict == "approve":
+        # The human asked for the P3 fixes, so the approval comes with changes.
+        verdict = "approve-with-changes"
     event, note = choose_event(verdict, pull, login, comment_only)
     inline, body = place(findings, files, blocking_p3)
     plan = {
@@ -322,6 +341,7 @@ def render(data, url, head, author=None, comment_only=None, event=None):
         "policyVerdict": verdict_name(policy),
         "event": event,
         "eventNote": note,
+        "p3FixBeforeMerge": blocking_p3,
         "counts": {priority: sum(1 for item in findings if item["priority"] == priority) for priority in PRIORITIES},
         "inline": [{"title": f["title"], "priority": f["priority"], "at": where(f["location"])} for f, _ in inline],
         "body": [
@@ -372,6 +392,10 @@ def main():
         help="Post as COMMENT when the human asks for that, or confirms it for repository rules that forbid "
         "the event. The body keeps the verdict.",
     )
+    build.add_argument(
+        "--fix-p3", action="store_true",
+        help="The human asked that the P3 findings are fixed before merge too. Labels them 'Fix before merge'.",
+    )
     lean = commands.add_parser("leaning", help="Print the policy verdict for the priorities.")
     lean.add_argument("--target", required=True, help="GitHub pull request URL.")
     lean.add_argument(
@@ -391,7 +415,9 @@ def main():
         return 0
     try:
         data = json.loads(args.findings.read_text(encoding="utf-8"))
-        outputs, plan = render(data, args.target, args.head.strip(), args.author, args.comment_only, args.event)
+        outputs, plan = render(
+            data, args.target, args.head.strip(), args.author, args.comment_only, args.event, args.fix_p3,
+        )
         args.out_dir.mkdir(parents=True, exist_ok=False)
         for name, text in outputs.items():
             (args.out_dir / name).write_text(text, encoding="utf-8")

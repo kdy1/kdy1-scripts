@@ -124,7 +124,7 @@ import {
   pending,
   postCodexRequest,
   readCodex,
-  readViewer,
+  readRequester,
   sleep,
 } from '../../repair-pr/scripts/codex-review.mjs'
 
@@ -559,8 +559,8 @@ async function workflowsUseCodspeed(target, sha) {
   return false
 }
 
-// viewer: the login of the authenticated account.
-async function evaluatePull(target, accepted, history, viewer) {
+// requester: the login that posts the Codex requests.
+async function evaluatePull(target, accepted, history, requester) {
   let read = await readPull(target)
   // GitHub computes the merge state in the background after a change.
   for (let attempt = 1; attempt < UNKNOWN_RETRIES && read.pr.state === 'OPEN' && read.pr.mergeable === 'UNKNOWN'; attempt++) {
@@ -609,7 +609,7 @@ async function evaluatePull(target, accepted, history, viewer) {
   if (result.verdict === 'wait') {
     result.wakesWatch = wakesWatch(checks)
     const headTime = headTimeOf(pr, pr.commits.nodes[0]?.commit)
-    const request = codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft: pr.isDraft, viewer })
+    const request = codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft: pr.isDraft, requester })
     if (request) result.codexRequest = request
   }
   if (shouldDisableAutoMerge(pr, result.verdict, checks)) result.disableAutoMerge = true
@@ -735,10 +735,10 @@ async function requestCodexReviews(pullRequests, failed) {
   })
 }
 
-async function evaluateAll(args, viewer, failed) {
+async function evaluateAll(args, requester, failed) {
   const history = new Map()
   const pullRequests = await mapLimit(args.targets, CONCURRENCY, (target) =>
-    evaluatePull(target, args.accepted, history, viewer).catch((error) => ({
+    evaluatePull(target, args.accepted, history, requester).catch((error) => ({
       url: `https://github.com/${target.repo}/pull/${target.number}`,
       repo: target.repo,
       number: target.number,
@@ -760,11 +760,11 @@ async function main(argv) {
     return 2
   }
   const started = Date.now()
-  const viewer = await readViewer()
+  const requester = await readRequester()
   const failed = new Map()
   const requests = []
   const evaluate = async () => {
-    const result = await evaluateAll(args, viewer, failed)
+    const result = await evaluateAll(args, requester, failed)
     for (const p of result.pullRequests) {
       if (p.codexRequest?.requested) requests.push({ url: p.url, headSha: p.headSha, commentUrl: p.codexRequest.commentUrl })
     }

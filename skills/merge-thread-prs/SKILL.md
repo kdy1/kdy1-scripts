@@ -140,17 +140,18 @@ Sometimes Codex does not review a head commit, for example after a push. With
 request with the verdict `wait` when Codex did nothing for 5 minutes, or when its
 review of the head commit runs for 30 minutes. The script posts at most two
 requests for one head commit, and none when Codex cannot review or the pull
-request is a draft. `wait` checks again at the time that a request is due, so do
-not wait or post the comment yourself.
+request is a draft. The comment comes from the human account of `gh`, also when
+`$use-bot-account` is active, because Codex refuses requests from a bot. All
+other GitHub writes stay on the bot account. `wait` checks again at the time that
+a request is due, so do not wait or post the comment yourself.
 
 `codexRequests` lists the comments that this command posted. The `codexRequest`
 of a pull request can also have:
 
 - `at`: the time from which the next request is due.
-- `blocked`: a request does not help, for example because Codex does not accept
-  requests from a bot account, or refused the request of this account. Do not
-  post the request with another account. Continue the loop, and give this reason
-  in the report if the pull request stops.
+- `blocked`: a request does not help, for example because Codex refused the
+  request of this account, or `gh` has no human account. Continue the loop, and
+  give this reason in the report if the pull request stops.
 - `error`: GitHub did not accept the comment. Continue the loop.
 
 ## Loop

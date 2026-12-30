@@ -12,7 +12,8 @@
 // `request` posts that comment on each open pull request that needs it (see
 // codexRequestOf). It is safe to run it again: a request on the pull request
 // restarts the time, and one account posts at most 2 requests for a head
-// commit. With --wait, it reads the pull requests again every 15 seconds until
+// commit. The comment comes from the human account, also in a thread that uses
+// the bot account of gh-bot-auth, because Codex refuses requests from a bot. With --wait, it reads the pull requests again every 15 seconds until
 // Codex reviews the head commit, the comment is posted, or <seconds> (default
 // 540) pass. It does not wait for the result of the review.
 //
@@ -74,10 +75,13 @@ const MAX_REQUESTS = 2
 
 // GH_REPO would make gh use another repository than the one in the URL.
 const { GH_REPO: _ignored, ...GH_ENV } = process.env
+// The gh shim of gh-bot-auth runs the real gh as the human with this setting.
+// Use it only for the Codex request.
+const HUMAN_ENV = { ...GH_ENV, GH_BOT_AUTH: '0' }
 
-export async function gh(args) {
+export async function gh(args, env = GH_ENV) {
   try {
-    const { stdout } = await execFileAsync('gh', args, { env: GH_ENV, maxBuffer: 256 * 1024 * 1024 })
+    const { stdout } = await execFileAsync('gh', args, { env, maxBuffer: 256 * 1024 * 1024 })
     return stdout
   } catch (error) {
     const message = `${error.stderr ?? ''}${error.stdout ?? ''}`.trim() || error.message
@@ -236,29 +240,30 @@ export function headTimeOf(pr, commit) {
 
 // Whether a comment "@codex review" is necessary. codex: the result of
 // evaluateCodex. inUse: true when Codex reviews pull requests in the
-// repository. headTime: the result of headTimeOf. viewer: the login of the
-// authenticated account.
+// repository. headTime: the result of headTimeOf. requester: the login
+// that posts the comment (see readRequester).
 //
 // null: no request is necessary. `blocked`: a request does not help. Else `at`
 // is the time from which the comment is due, and `due` is true from that time.
-export function codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft, viewer, now = Date.now() }) {
+export function codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft, requester, now = Date.now() }) {
   if (codex.ok || !codex.pending || isDraft || !inUse) return null
   const state = latest(statesOf(comments))
   const parsed = state ? parseState(state) : null
   if (parsed?.security_review?.commit_sha === headSha && parsed.security_review.has_unresolved_findings === true) {
     return { blocked: 'the Codex security review has unresolved findings' }
   }
-  if (viewer.endsWith('[bot]')) {
-    return { blocked: `Codex does not accept a review request from the bot account ${viewer}` }
+  if (!requester) return { blocked: 'gh has no human account that can request a Codex review' }
+  if (requester.endsWith('[bot]')) {
+    return { blocked: `Codex does not accept a review request from the bot account ${requester}` }
   }
   const requests = comments.filter((c) => !isCodex(c.user?.login) && REQUEST.test(c.body ?? '') && Date.parse(c.created_at) >= headTime)
-  const own = requests.filter((c) => c.user?.login === viewer)
+  const own = requests.filter((c) => c.user?.login === requester)
   if (own.length > 0) {
     const last = Math.max(...own.map((c) => Date.parse(c.created_at)))
     const answers = comments
       .filter((c) => isCodex(c.user?.login) && !CODEX_STATE.test(c.body ?? '') && Date.parse(c.created_at) >= last)
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
-    if (CODEX_SETUP.test(answers[0]?.body ?? '')) return { blocked: `Codex refused the review request of ${viewer}` }
+    if (CODEX_SETUP.test(answers[0]?.body ?? '')) return { blocked: `Codex refused the review request of ${requester}` }
     if (own.length >= MAX_REQUESTS && now - last >= QUIET_MS) return { blocked: `Codex did not complete ${own.length} requested reviews` }
   }
   const review = parsed?.code_review
@@ -296,14 +301,20 @@ export async function readCodex({ target, createdAt, headSha, reactions, comment
   return { inUse, codex: evaluateCodex(reactions, comments, headSha, configured) }
 }
 
-// The login of the authenticated account. A GitHub App has the suffix [bot].
-export async function readViewer() {
-  return JSON.parse(await gh(['api', 'graphql', '-f', 'query={ viewer { login } }'])).data.viewer.login
+// The login of the human account that posts the requests, or null when gh cannot
+// read it. A GitHub App has the suffix [bot], for example when GH_TOKEN is its
+// token.
+export async function readRequester() {
+  try {
+    return JSON.parse(await gh(['api', 'graphql', '-f', 'query={ viewer { login } }'], HUMAN_ENV)).data.viewer.login
+  } catch {
+    return null
+  }
 }
 
-// Posts the request, and returns the URL of the comment.
+// Posts the request from the human account, and returns the URL of the comment.
 export async function postCodexRequest(target) {
-  return JSON.parse(await gh(['api', `repos/${target.repo}/issues/${target.number}/comments`, '-f', `body=${CODEX_REQUEST}`])).html_url
+  return JSON.parse(await gh(['api', `repos/${target.repo}/issues/${target.number}/comments`, '-f', `body=${CODEX_REQUEST}`], HUMAN_ENV)).html_url
 }
 
 const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
@@ -316,7 +327,7 @@ const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`
 
-async function requestOne(target, viewer) {
+async function requestOne(target, requester) {
   const out = await gh(['api', 'graphql', '-f', `query=${PULL_QUERY}`, '-f', `owner=${target.owner}`, '-f', `name=${target.name}`, '-F', `number=${target.number}`])
   const pr = JSON.parse(out).data.repository?.pullRequest
   if (!pr) throw new Error(`${target.repo}#${target.number} was not found`)
@@ -329,7 +340,7 @@ async function requestOne(target, viewer) {
   ])
   const { codex, inUse } = await readCodex({ target, createdAt: pr.createdAt, headSha, reactions, comments, history: new Map() })
   const headTime = headTimeOf(pr, pr.commits.nodes[0]?.commit)
-  const request = codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft: pr.isDraft, viewer })
+  const request = codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft: pr.isDraft, requester })
   const result = { ...base, codex }
   if (!request) {
     const why = codex.ok || !codex.pending ? codex.detail : pr.isDraft ? 'the pull request is a draft' : 'Codex does not review pull requests in the repository'
@@ -375,8 +386,8 @@ async function main(argv) {
     return 2
   }
   const end = Date.now() + args.wait * 1000
-  const viewer = await readViewer()
-  const evaluate = (target) => requestOne(target, viewer).catch((error) => ({
+  const requester = await readRequester()
+  const evaluate = (target) => requestOne(target, requester).catch((error) => ({
     url: `https://github.com/${target.repo}/pull/${target.number}`,
     outcome: 'error',
     detail: error.message,

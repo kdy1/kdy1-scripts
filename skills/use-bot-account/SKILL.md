@@ -58,6 +58,7 @@ Activate again when the task moves to a repository of another owner. The registr
 - **Commits before activation have the human author.** Before each push, run `check-commits` on the commits that you push (for a new branch, a range such as `origin/main..HEAD`). If `notBot` lists commits that you made in this thread and that are on no remote, run `reauthor BASE` and then push. Do not re-author commits of other people or pushed commits; report them to the human.
 - **Commit trailers do not change.** Add the `Co-Authored-By:` trailers that the session instructions require, as usual.
 - **Do not fall back.** When a `git` or `gh` command fails because of permissions, for example a 403 for an owner without an installation, report it. Do not repeat the command with the human account.
+- **One exception: the Codex review request.** Codex refuses `@codex review` from a bot. The scripts of `$repair-pr` and `$merge-thread-prs` thus post this comment from the human account, with `GH_BOT_AUTH=0` for only that request. Let the scripts do it. Do not post the comment yourself, and do not use this exception for another command.
 
 ## Subagents and delegated tasks
 

@@ -166,7 +166,7 @@ test('codexRequestOf: asks when Codex is quiet on the head commit', () => {
   const at = (minutes) => headTime + minutes * 60_000
   const iso = (minutes) => new Date(at(minutes)).toISOString()
   const ask = (comments, minutes, overrides = {}) => codexRequestOf({
-    codex: evaluateCodex([], comments, HEAD), comments, headSha: HEAD, headTime, inUse: true, isDraft: false, viewer: 'me', now: at(minutes), ...overrides,
+    codex: evaluateCodex([], comments, HEAD), comments, headSha: HEAD, headTime, inUse: true, isDraft: false, requester: 'me', now: at(minutes), ...overrides,
   })
   const mine = (minutes, login = 'me', body = '@codex review') => ({ user: { login }, created_at: iso(minutes), updated_at: iso(minutes), body })
 
@@ -203,7 +203,8 @@ test('codexRequestOf: asks when Codex is quiet on the head commit', () => {
   assert.equal(ask([mine(4, 'me', '@codex security review'), mine(4, 'me', 'I wrote "@codex review"')], 5).due, true)
 
   // Codex does not accept requests of the account.
-  assert.match(ask([], 60, { viewer: 'my-app[bot]' }).blocked, /bot account/)
+  assert.match(ask([], 60, { requester: 'my-app[bot]' }).blocked, /bot account/)
+  assert.match(ask([], 60, { requester: null }).blocked, /no human account/)
   assert.match(ask([mine(5), codexComment(SETUP, iso(6))], 60).blocked, /refused/)
   assert.equal(ask([codexComment(SETUP, iso(1))], 60).due, true)
 })
@@ -217,7 +218,7 @@ test('parseRequestArgs', () => {
   for (const argv of [[], ['request'], ['post', url], ['request', '12']]) assert.throws(() => parseRequestArgs(argv), /usage/)
 })
 
-test('request posts one comment, and only when it is due', () => {
+test('request posts one comment from the human account, and only when it is due', () => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-review-'))
   try {
     const log = join(dir, 'log')
@@ -226,19 +227,20 @@ const { appendFileSync } = require('node:fs')
 const args = process.argv.slice(2).join(' ')
 const created = process.env.TEST_CREATED
 const out = (value) => console.log(JSON.stringify(value))
-if (args.includes('viewer')) out({ data: { viewer: { login: process.env.TEST_VIEWER } } })
+const human = process.env.GH_BOT_AUTH === '0'
+if (args.includes('viewer')) out({ data: { viewer: { login: human ? process.env.TEST_VIEWER : 'my-app[bot]' } } })
 else if (args.includes('pullRequests(first')) out({ data: { repository: { pullRequests: { nodes: [{ createdAt: created, comments: { nodes: [{ body: 'x', author: { login: 'chatgpt-codex-connector' } }] }, reviews: { nodes: [] } }] } } } })
 else if (args.includes('graphql')) out({ data: { repository: { pullRequest: { url: 'https://github.com/o/r/pull/1', state: 'OPEN', isDraft: false, headRefOid: '${HEAD}', createdAt: created, timelineItems: { nodes: [] }, commits: { nodes: [{ commit: { committedDate: created, checkSuites: { nodes: [] } } }] } } } } })
 else if (args.includes('--paginate')) out([[]])
 else {
-  appendFileSync(${JSON.stringify(log)}, args + '\\n')
+  appendFileSync(${JSON.stringify(log)}, (human ? 'human: ' : 'bot: ') + args + '\\n')
   out({ html_url: 'https://github.com/o/r/pull/1#issuecomment-1' })
 }
 `)
     chmodSync(join(dir, 'gh'), 0o755)
     writeFileSync(log, '')
     const request = (minutes, viewer = 'me') => {
-      const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, TEST_VIEWER: viewer, TEST_CREATED: new Date(Date.now() - minutes * 60_000).toISOString() }
+      const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, TEST_VIEWER: viewer, GH_BOT_AUTH: '1', TEST_CREATED: new Date(Date.now() - minutes * 60_000).toISOString() }
       const result = spawnSync(process.execPath, [SCRIPT, 'request', 'https://github.com/o/r/pull/1'], { env, encoding: 'utf8' })
       assert.equal(result.status, 0, result.stderr)
       return JSON.parse(result.stdout).pullRequests[0]
@@ -248,7 +250,7 @@ else {
     assert.equal(readFileSync(log, 'utf8'), '')
     const result = request(60)
     assert.deepEqual([result.outcome, result.commentUrl], ['requested', 'https://github.com/o/r/pull/1#issuecomment-1'])
-    assert.equal(readFileSync(log, 'utf8'), 'api repos/o/r/issues/1/comments -f body=@codex review\n')
+    assert.equal(readFileSync(log, 'utf8'), 'human: api repos/o/r/issues/1/comments -f body=@codex review\n')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

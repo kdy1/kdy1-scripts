@@ -217,6 +217,13 @@ test('codexRequestOf: asks when Codex is quiet on the head commit', () => {
   assert.equal(ask([mine(-30), mine(-20)], 5).due, true)
   assert.equal(ask([mine(4, 'me', '@codex security review'), mine(4, 'me', 'I wrote "@codex review"')], 5).due, true)
 
+  // From the time `at`, a request is due or blocked. merge-thread-prs relies on
+  // this to check a passed time only one time.
+  for (const comments of [[], [mine(0)], [mine(0), mine(6)], [running], [mine(0), mine(6), running]]) {
+    const { at: time } = ask(comments, 7)
+    const later = ask(comments, (Date.parse(time) - headTime) / 60_000)
+    assert.ok(later.due === true || later.blocked, JSON.stringify(later))
+  }
   // Codex does not accept requests of the account.
   assert.match(ask([], 60, { requester: 'my-app[bot]' }).blocked, /bot account/)
   assert.match(ask([], 60, { requester: null }).blocked, /no human account/)

@@ -643,9 +643,14 @@ export function waitDone(pullRequests) {
 }
 
 // The milliseconds until `wait` checks again: the interval, but not later than
-// the time limit or the time from which a Codex request is due.
+// the time limit or the time from which a Codex request is due. When that time
+// passed after the evaluation of the pull request, `wait` checks again soon. A
+// request that the evaluation found due does not count: it was not sent, and a
+// new check does not change that.
 export function nextDelay(pullRequests, interval, left, now = Date.now()) {
-  const due = pullRequests.map((p) => Date.parse(p.codexRequest?.at) - now).filter((ms) => ms > 0)
+  const due = pullRequests
+    .filter((p) => p.codexRequest?.at && p.codexRequest.due !== true)
+    .map((p) => Date.parse(p.codexRequest.at) - now)
   return Math.min(interval, left, ...due.map((ms) => Math.max(ms, 5000)))
 }
 

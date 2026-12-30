@@ -350,13 +350,20 @@ test('the CLI rejects wrong arguments with exit code 2', () => {
 
 test('wait checks again when a Codex request is due', () => {
   const now = Date.parse('2026-12-30T00:00:00Z')
-  const at = (seconds) => ({ codexRequest: { at: new Date(now + seconds * 1000).toISOString() } })
+  const at = (seconds, fields = { due: false }) => ({ codexRequest: { at: new Date(now + seconds * 1000).toISOString(), ...fields } })
   assert.equal(nextDelay([{}, at(100)], 3600_000, 3000_000, now), 100_000)
   assert.equal(nextDelay([at(100)], 30_000, 3000_000, now), 30_000)
   assert.equal(nextDelay([at(100)], 3600_000, 20_000, now), 20_000)
   // No busy loop, also when the request is due but was not sent.
   assert.equal(nextDelay([at(0.1)], 3600_000, 3000_000, now), 5000)
-  assert.equal(nextDelay([at(-100), { codexRequest: { blocked: 'x' } }], 30_000, 3000_000, now), 30_000)
+  const unsent = [at(-100, { due: true }), { codexRequest: { blocked: 'x' } }, { codexRequest: { error: 'x' } }]
+  assert.equal(nextDelay(unsent, 3600_000, 3000_000, now), 3000_000)
+  // The time passed after the evaluation of the pull request, for example while
+  // the other pull requests were evaluated. Only a new evaluation can send it.
+  assert.equal(nextDelay([at(-1)], 3600_000, 3000_000, now), 5000)
+  assert.equal(nextDelay([at(0)], 3600_000, 3000_000, now), 5000)
+  assert.equal(nextDelay([at(-1, { requested: true })], 3600_000, 3000_000, now), 5000)
+  assert.equal(nextDelay([at(-1)], 3600_000, 2000, now), 2000)
 })
 
 test('parseArgs: --request-codex', () => {

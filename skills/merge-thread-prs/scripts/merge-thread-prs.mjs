@@ -1,18 +1,19 @@
 // Evaluates the pull requests of a thread for $merge-thread-prs. The script
-// only reads. It does not merge, repair, or change a pull request, and it does
-// not enable or disable auto-merge.
+// does not merge, repair, or change a pull request, and it does not enable or
+// disable auto-merge. It only reads, except with --request-codex.
 //
 // Usage:
-//   node <SKILL_DIR>/scripts/merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...
+//   node <SKILL_DIR>/scripts/merge-thread-prs.mjs check [--request-codex] [--accept-codspeed <key>]... <PR_URL>...
 //   node <SKILL_DIR>/scripts/merge-thread-prs.mjs wait [--timeout <seconds> | --deadline <time>]
-//     [--interval <seconds>]
+//     [--interval <seconds>] [--request-codex]
 //     [--accept-codspeed <key>]... <PR_URL>...
 //
 // For each pull request, the script checks four merge conditions:
 //
 // - codex: chatgpt-codex-connector[bot] put a +1 reaction on the pull request,
-//   and its review state says that it completed the review of the head commit
-//   with no unresolved findings. The condition passes with `waived` when Codex
+//   or answered a review request for the head commit without findings, and its
+//   review state says that it completed the review of the head commit with no
+//   unresolved findings. The condition passes with `waived` when Codex
 //   cannot review: `usage_limit` when the latest answer of Codex on the pull
 //   request says that its usage limits are reached, and `not_configured` when
 //   Codex does not review pull requests in the repository.
@@ -57,6 +58,15 @@
 // timeout to the seconds until that time. With an --interval longer than the
 // timeout, `wait` checks one time at the start and one time at the deadline.
 //
+// Codex sometimes does not review a head commit. A pull request with the verdict
+// `wait` whose codex condition is pending has `codexRequest`: `at` is the time
+// from which a comment "@codex review" is due, and `due` is true from that time,
+// or `blocked` tells why a comment does not help. With --request-codex, the
+// script posts the due comments, and `codexRequest` has `requested` and
+// `commentUrl`, or `error`. `codexRequests` lists every comment of this run of
+// the script. `wait` also checks at the time `at`. The rules are in
+// codexRequestOf of $repair-pr.
+//
 // The PR watch of T3 Code (`watch_pull_request`) wakes the thread when a
 // check fails, when the required checks pass, on a new comment or review, on
 // a conflict, and on a merge or close. Its description does not name a
@@ -95,135 +105,35 @@
 // and with 2 when the arguments are wrong. A timeout of `wait` is not an
 // error: `timedOut` is true.
 
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 
-const execFileAsync = promisify(execFile)
+import {
+  HEAD_TIME_COMMIT_FIELDS,
+  HEAD_TIME_PULL_FIELDS,
+  QUIET_MS,
+  apiAll,
+  codexRequestOf,
+  fail,
+  gh,
+  headTimeOf,
+  latest,
+  parsePullUrl,
+  pass,
+  pending,
+  postCodexRequest,
+  readCodex,
+  readViewer,
+  sleep,
+} from '../../repair-pr/scripts/codex-review.mjs'
 
-export const CODEX_LOGIN = 'chatgpt-codex-connector[bot]'
 export const CODSPEED_LOGIN = 'codspeed[bot]'
 export const CODSPEED_APP = 'codspeed'
-const CODEX_STATE = /<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->/s
-// Codex posts one of these comments in place of a review:
-//
-//   You have reached your Codex usage limits for code reviews. ...
-//   Codex usage limits have been reached for code reviews. ...
-const CODEX_LIMIT = /^\s*(?:You have reached your Codex usage limits|Codex usage limits have been reached)\b/i
-// "To use Codex here, create an environment for this repo." answers a mention
-// that is not a review request. It says nothing about reviews: Codex also posts
-// it in repositories that it reviews.
-const CODEX_SETUP = /^\s*To use Codex here\b/i
-// Codex reacts in seconds to a new pull request. Do not decide that it is not
-// configured before this time.
-const CODEX_GRACE_MS = 10 * 60 * 1000
-const CODEX_HISTORY_MS = 30 * 24 * 60 * 60 * 1000
 const CODSPEED_MARKER = '<!-- __CODSPEED_PERFORMANCE_REPORT_COMMENT__ -->'
 const PASSING_CHECK = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED'])
 const UNKNOWN_RETRIES = 3
 const CONCURRENCY = 4
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-
-function pass(detail, extra = {}) {
-  return { ok: true, detail, ...extra }
-}
-
-function fail(detail, extra = {}) {
-  return { ok: false, detail, ...extra }
-}
-
-// A failure that can change without a repair, because a bot or a check has
-// not finished on the head commit yet.
-function pending(detail, extra = {}) {
-  return fail(detail, { pending: true, ...extra })
-}
-
-function latest(items) {
-  const time = (c) => Date.parse(c.updated_at ?? c.created_at ?? 0)
-  return [...items].sort((a, b) => time(b) - time(a))[0]
-}
-
-// A pull request URL: https://github.com/<owner>/<repo>/pull/<number>.
-export function parsePullUrl(value) {
-  const match = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/.exec(value)
-  if (!match) return null
-  return { owner: match[1], name: match[2], repo: `${match[1]}/${match[2]}`, number: Number(match[3]) }
-}
-
-// REST gives the login of the app with the suffix [bot], GraphQL without it.
-const isCodex = (login) => login === CODEX_LOGIN || login === CODEX_LOGIN.replace('[bot]', '')
-
-// True when Codex reacted to the pull request or commented on it, other than
-// with a setup notice.
-export function hasCodexActivity(reactions, comments) {
-  return reactions.some((r) => isCodex(r.user?.login))
-    || comments.some((c) => isCodex(c.user?.login) && !CODEX_SETUP.test(c.body ?? ''))
-}
-
-// pulls: the latest pull requests of the repository from GraphQL. True when
-// Codex commented on or reviewed one that is not older than 30 days.
-export function codexReviewsRepo(pulls, now = Date.now()) {
-  return pulls.some((p) => now - Date.parse(p.createdAt) <= CODEX_HISTORY_MS
-    && hasCodexActivity([], [...p.comments.nodes, ...p.reviews.nodes].map((c) => ({ user: c.author, body: c.body }))))
-}
-
-// True when the latest answer of Codex is a usage limit notice. A review state
-// that is newer than the notice means that Codex started a review again.
-function codexLimitReached(comments, state) {
-  const notices = comments.filter((c) => isCodex(c.user?.login) && CODEX_LIMIT.test(c.body ?? ''))
-  if (notices.length === 0) return false
-  if (!state) return true
-  const noticeTime = Math.max(...notices.map((c) => Date.parse(c.created_at)))
-  return noticeTime >= Date.parse(state.updated_at ?? state.created_at)
-}
-
-// reactions: the reactions of the pull request. comments: its issue comments.
-// configured: false when Codex does not review pull requests in the
-// repository. Codex puts the +1 reaction when its review has no findings, so a
-// missing reaction is pending until Codex completed a review of the head
-// commit that has findings.
-//
-// The usage limit waives the condition also when the notice is for an older
-// commit, because Codex does not answer each new commit. A completed review of
-// the head commit still decides.
-export function evaluateCodex(reactions, comments, headSha, configured = true) {
-  const states = comments.filter((c) => isCodex(c.user?.login) && CODEX_STATE.test(c.body ?? ''))
-  const result = evaluateCodexReview(reactions, states, headSha)
-  if (result.ok || result.reviewed) return result
-  if (codexLimitReached(comments, latest(states))) {
-    return pass('waived: the Codex usage limits are reached, so Codex cannot review', { waived: 'usage_limit' })
-  }
-  if (!configured && !hasCodexActivity(reactions, comments)) {
-    return pass('waived: Codex does not review pull requests in the repository', { waived: 'not_configured' })
-  }
-  return result
-}
-
-// states: the comments with a Codex review state. `reviewed` is true when Codex
-// completed the review of the head commit.
-function evaluateCodexReview(reactions, states, headSha) {
-  const plusOne = reactions.some((r) => r.content === '+1' && isCodex(r.user?.login))
-  if (states.length === 0) {
-    return plusOne ? fail('no Codex review state') : pending(`no +1 reaction from ${CODEX_LOGIN}, and no Codex review state yet`)
-  }
-  let review
-  try {
-    review = JSON.parse(CODEX_STATE.exec(latest(states).body)[1]).code_review
-  } catch {
-    return fail('the Codex review state is not valid JSON')
-  }
-  if (!review) return fail('the Codex review state has no code review')
-  if (review.commit_sha !== headSha) {
-    return pending(`Codex reviewed ${String(review.commit_sha).slice(0, 7)}, not the head ${headSha.slice(0, 7)}`)
-  }
-  if (review.status !== 'completed') return pending(`the Codex review is ${review.status}`)
-  if (review.has_unresolved_findings !== false) return fail('the Codex review has unresolved findings', { reviewed: true })
-  if (!plusOne) return pending(`no +1 reaction from ${CODEX_LOGIN} yet`, { reviewed: true })
-  return pass(`+1, reviewed ${headSha.slice(0, 7)}`, { reviewed: true })
-}
 
 // The rows of the CodSpeed "Performance Changes" table that start with the
 // marker (❌ for a regression, ⚡ for an improvement):
@@ -515,9 +425,6 @@ export function waitModeOf(pullRequests) {
   return waiting.every((p) => p.wakesWatch === true) ? 'watch' : 'script'
 }
 
-// GH_REPO would make gh use another repository than the one in the URL.
-const { GH_REPO: _ignored, ...GH_ENV } = process.env
-
 export function repairBatchOf(pullRequests) {
   const byHead = new Map()
   for (const p of pullRequests) {
@@ -566,24 +473,10 @@ export function repairBatchOf(pullRequests) {
   return { repairBatch, repairDeferred }
 }
 
-async function gh(args) {
-  try {
-    const { stdout } = await execFileAsync('gh', args, { env: GH_ENV, maxBuffer: 256 * 1024 * 1024 })
-    return stdout
-  } catch (error) {
-    const message = `${error.stderr ?? ''}${error.stdout ?? ''}`.trim() || error.message
-    throw Object.assign(new Error(`gh ${args.join(' ')}: ${message}`), { output: message })
-  }
-}
-
 const notFound = (error) => /HTTP 404/.test(error.output ?? '')
 
 async function api(path, headers = []) {
   return gh(['api', ...headers.flatMap((h) => ['-H', h]), path])
-}
-
-async function apiAll(path) {
-  return JSON.parse(await gh(['api', '--paginate', '--slurp', path])).flat()
 }
 
 const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -591,11 +484,12 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: 
     defaultBranchRef { name }
     autoMergeAllowed
     pullRequest(number: $number) {
-      number title url state createdAt isDraft merged mergeable mergeStateStatus
+      number title url state isDraft merged mergeable mergeStateStatus
       headRefOid headRefName baseRefName author { login }
       autoMergeRequest { enabledAt } mergeCommit { oid }
       stack { number baseRefName }
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) {
+      ${HEAD_TIME_PULL_FIELDS}
+      commits(last: 1) { nodes { commit { oid ${HEAD_TIME_COMMIT_FIELDS} statusCheckRollup { contexts(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
           __typename
@@ -665,31 +559,8 @@ async function workflowsUseCodspeed(target, sha) {
   return false
 }
 
-const CODEX_HISTORY_QUERY = `query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(first: 30, orderBy: { field: CREATED_AT, direction: DESC }) { nodes {
-      createdAt
-      comments(first: 30) { nodes { body author { login } } }
-      reviews(first: 10) { nodes { body author { login } } }
-    } }
-  }
-}`
-
-// False when Codex did nothing on the pull request in the grace period, and
-// nothing on the latest pull requests of the repository. history: a cache of
-// the repository queries of this check.
-async function codexConfigured(target, pr, reactions, comments, history) {
-  if (hasCodexActivity(reactions, comments)) return true
-  if (Date.now() - Date.parse(pr.createdAt) < CODEX_GRACE_MS) return true
-  const key = target.repo.toLowerCase()
-  if (!history.has(key)) {
-    history.set(key, gh(['api', 'graphql', '-f', `query=${CODEX_HISTORY_QUERY}`, '-f', `owner=${target.owner}`, '-f', `name=${target.name}`])
-      .then((out) => codexReviewsRepo(JSON.parse(out).data.repository.pullRequests.nodes)))
-  }
-  return history.get(key)
-}
-
-async function evaluatePull(target, accepted, history) {
+// viewer: the login of the authenticated account.
+async function evaluatePull(target, accepted, history, viewer) {
   let read = await readPull(target)
   // GitHub computes the merge state in the background after a change.
   for (let attempt = 1; attempt < UNKNOWN_RETRIES && read.pr.state === 'OPEN' && read.pr.mergeable === 'UNKNOWN'; attempt++) {
@@ -727,14 +598,20 @@ async function evaluatePull(target, accepted, history) {
   let codspeed = evaluateCodspeed(configured, comments, checkRuns, headSha)
   const key = codspeed.review ? codspeedKey(target.repo, pr.number, headSha, codspeed.review.regressions) : null
   codspeed = applyCodspeedAccept(codspeed, key, accepted)
+  const { codex, inUse } = await readCodex({ target, createdAt: pr.createdAt, headSha, reactions, comments, history })
   const checks = {
-    codex: evaluateCodex(reactions, comments, headSha, await codexConfigured(target, pr, reactions, comments, history)),
+    codex,
     codspeed,
     ci: evaluateCi(contexts, requiredNames),
     conflict: evaluateConflict(pr.mergeable, pr.mergeStateStatus),
   }
   const result = { ...base, ...verdictOf(pr, checks), checks }
-  if (result.verdict === 'wait') result.wakesWatch = wakesWatch(checks)
+  if (result.verdict === 'wait') {
+    result.wakesWatch = wakesWatch(checks)
+    const headTime = headTimeOf(pr, pr.commits.nodes[0]?.commit)
+    const request = codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft: pr.isDraft, viewer })
+    if (request) result.codexRequest = request
+  }
   if (shouldDisableAutoMerge(pr, result.verdict, checks)) result.disableAutoMerge = true
   if (key) result.codspeedReview = { key, accepted: accepted.has(key), link: codspeed.link ?? null, ...codspeed.review }
   if (checks.codspeed.review) delete checks.codspeed.review
@@ -755,14 +632,21 @@ async function mapLimit(items, limit, fn) {
 }
 
 const USAGE = [
-  'usage: merge-thread-prs.mjs check [--accept-codspeed <key>]... <PR_URL>...',
-  '       merge-thread-prs.mjs wait [--timeout <seconds> | --deadline <time>] [--interval <seconds>] [--accept-codspeed <key>]... <PR_URL>...',
+  'usage: merge-thread-prs.mjs check [--request-codex] [--accept-codspeed <key>]... <PR_URL>...',
+  '       merge-thread-prs.mjs wait [--timeout <seconds> | --deadline <time>] [--interval <seconds>] [--request-codex] [--accept-codspeed <key>]... <PR_URL>...',
 ].join('\n')
 const ACTIONABLE = new Set(['merge', 'auto_merge', 'review_codspeed', 'repair', 'error'])
 
 // True when `wait` can stop: no pull request waits, or one needs an action.
 export function waitDone(pullRequests) {
   return pullRequests.some((p) => ACTIONABLE.has(p.verdict) || p.disableAutoMerge) || !pullRequests.some((p) => p.verdict === 'wait')
+}
+
+// The milliseconds until `wait` checks again: the interval, but not later than
+// the time limit or the time from which a Codex request is due.
+export function nextDelay(pullRequests, interval, left, now = Date.now()) {
+  const due = pullRequests.map((p) => Date.parse(p.codexRequest?.at) - now).filter((ms) => ms > 0)
+  return Math.min(interval, left, ...due.map((ms) => Math.max(ms, 5000)))
 }
 
 function seconds(name, value, min) {
@@ -779,8 +663,13 @@ export function parseArgs(argv, now = Date.now()) {
   let timeout = 540
   let interval = 30
   let limit = null
+  let requestCodex = false
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]
+    if (arg === '--request-codex') {
+      requestCodex = true
+      continue
+    }
     const option = /^--(timeout|interval|deadline)(?:=(.*))?$/.exec(arg)
     if (option && command === 'wait') {
       const value = option[2] ?? rest[++i]
@@ -810,7 +699,7 @@ export function parseArgs(argv, now = Date.now()) {
   }
   if (targets.size === 0) throw new Error(`${USAGE}\nno pull request URL`)
   const sorted = [...targets.values()].sort((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number)
-  return { command, accepted, targets: sorted, timeout, interval }
+  return { command, accepted, targets: sorted, timeout, interval, requestCodex }
 }
 
 // Reads each stack that has a pull request ready to merge.
@@ -828,10 +717,28 @@ async function readStacks(pullRequests) {
   }))
 }
 
-async function evaluateAll(args) {
+// Posts the due Codex requests. A request that failed is not sent again in this
+// run of the script. failed: a map from the URL and head commit to the error.
+async function requestCodexReviews(pullRequests, failed) {
+  await mapLimit(pullRequests.filter((p) => p.codexRequest?.due), CONCURRENCY, async (p) => {
+    const key = `${p.url}@${p.headSha}`
+    if (!failed.has(key)) {
+      try {
+        const commentUrl = await postCodexRequest(parsePullUrl(p.url))
+        p.codexRequest = { requested: true, commentUrl, at: new Date(Date.now() + QUIET_MS).toISOString() }
+        return
+      } catch (error) {
+        failed.set(key, error.message)
+      }
+    }
+    p.codexRequest = { error: failed.get(key) }
+  })
+}
+
+async function evaluateAll(args, viewer, failed) {
   const history = new Map()
   const pullRequests = await mapLimit(args.targets, CONCURRENCY, (target) =>
-    evaluatePull(target, args.accepted, history).catch((error) => ({
+    evaluatePull(target, args.accepted, history, viewer).catch((error) => ({
       url: `https://github.com/${target.repo}/pull/${target.number}`,
       repo: target.repo,
       number: target.number,
@@ -840,6 +747,7 @@ async function evaluateAll(args) {
     })),
   )
   const mergeBatch = planMerges(pullRequests, await readStacks(pullRequests))
+  if (args.requestCodex) await requestCodexReviews(pullRequests, failed)
   return { pullRequests, mergeBatch }
 }
 
@@ -852,7 +760,17 @@ async function main(argv) {
     return 2
   }
   const started = Date.now()
-  let { pullRequests, mergeBatch } = await evaluateAll(args)
+  const viewer = await readViewer()
+  const failed = new Map()
+  const requests = []
+  const evaluate = async () => {
+    const result = await evaluateAll(args, viewer, failed)
+    for (const p of result.pullRequests) {
+      if (p.codexRequest?.requested) requests.push({ url: p.url, headSha: p.headSha, commentUrl: p.codexRequest.commentUrl })
+    }
+    return result
+  }
+  let { pullRequests, mergeBatch } = await evaluate()
   let timedOut = false
   if (args.command === 'wait') {
     for (;;) {
@@ -862,8 +780,8 @@ async function main(argv) {
         timedOut = true
         break
       }
-      await sleep(Math.min(args.interval * 1000, left))
-      ;({ pullRequests, mergeBatch } = await evaluateAll(args))
+      await sleep(nextDelay(pullRequests, args.interval * 1000, left))
+      ;({ pullRequests, mergeBatch } = await evaluate())
     }
   }
   const used = new Set(pullRequests.map((p) => p.codspeedReview?.key).filter(Boolean))
@@ -874,6 +792,7 @@ async function main(argv) {
     checkedAt: new Date().toISOString(),
     ...waited,
     waitMode: waitModeOf(pullRequests),
+    codexRequests: requests,
     byVerdict,
     mergeBatch,
     ...repairBatchOf(pullRequests),

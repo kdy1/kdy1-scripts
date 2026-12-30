@@ -351,10 +351,12 @@ async function requestOne(target, requester) {
   return { ...result, outcome: 'waiting', detail: codex.detail, requestAt: request.at, started: hasStarted(comments, headSha) }
 }
 
-// True when the latest review state is for the head commit.
+// True when the latest review state is for the head commit. A failed review does
+// not count: Codex does not continue it, so a request can become due.
 function hasStarted(comments, headSha) {
   const state = latest(statesOf(comments))
-  return state !== undefined && parseState(state)?.code_review?.commit_sha === headSha
+  const review = state ? parseState(state)?.code_review : undefined
+  return review?.commit_sha === headSha && review.status !== 'failed'
 }
 
 const USAGE = 'usage: codex-review.mjs request [--wait [<seconds>]] <PR_URL>...'

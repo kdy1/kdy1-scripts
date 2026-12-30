@@ -231,7 +231,7 @@ const human = process.env.GH_BOT_AUTH === '0'
 if (args.includes('viewer')) out({ data: { viewer: { login: human ? process.env.TEST_VIEWER : 'my-app[bot]' } } })
 else if (args.includes('pullRequests(first')) out({ data: { repository: { pullRequests: { nodes: [{ createdAt: created, comments: { nodes: [{ body: 'x', author: { login: 'chatgpt-codex-connector' } }] }, reviews: { nodes: [] } }] } } } })
 else if (args.includes('graphql')) out({ data: { repository: { pullRequest: { url: 'https://github.com/o/r/pull/1', state: 'OPEN', isDraft: false, headRefOid: '${HEAD}', createdAt: created, timelineItems: { nodes: [] }, commits: { nodes: [{ commit: { committedDate: created, checkSuites: { nodes: [] } } }] } } } } })
-else if (args.includes('--paginate')) out([[]])
+else if (args.includes('--paginate')) out([args.includes('/comments') ? JSON.parse(process.env.TEST_COMMENTS) : []])
 else {
   appendFileSync(${JSON.stringify(log)}, (human ? 'human: ' : 'bot: ') + args + '\\n')
   out({ html_url: 'https://github.com/o/r/pull/1#issuecomment-1' })
@@ -239,9 +239,9 @@ else {
 `)
     chmodSync(join(dir, 'gh'), 0o755)
     writeFileSync(log, '')
-    const request = (minutes, viewer = 'me') => {
-      const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, TEST_VIEWER: viewer, GH_BOT_AUTH: '1', TEST_CREATED: new Date(Date.now() - minutes * 60_000).toISOString() }
-      const result = spawnSync(process.execPath, [SCRIPT, 'request', 'https://github.com/o/r/pull/1'], { env, encoding: 'utf8' })
+    const request = (minutes, viewer = 'me', comments = [], options = []) => {
+      const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, TEST_VIEWER: viewer, TEST_COMMENTS: JSON.stringify(comments), GH_BOT_AUTH: '1', TEST_CREATED: new Date(Date.now() - minutes * 60_000).toISOString() }
+      const result = spawnSync(process.execPath, [SCRIPT, 'request', ...options, 'https://github.com/o/r/pull/1'], { env, encoding: 'utf8' })
       assert.equal(result.status, 0, result.stderr)
       return JSON.parse(result.stdout).pullRequests[0]
     }
@@ -250,6 +250,15 @@ else {
     assert.equal(readFileSync(log, 'utf8'), '')
     const result = request(60)
     assert.deepEqual([result.outcome, result.commentUrl], ['requested', 'https://github.com/o/r/pull/1#issuecomment-1'])
+    assert.equal(readFileSync(log, 'utf8'), 'human: api repos/o/r/issues/1/comments -f body=@codex review\n')
+    // --wait stops when a review of the head commit runs, but not when the
+    // review failed: its request is due 5 minutes after the failure.
+    writeFileSync(log, '')
+    const review = (status) => codexState({ commit_sha: HEAD, status }, new Date(Date.now() - (5 * 60 - 2) * 1000).toISOString())
+    const running = request(60, 'me', [review('in_progress')], ['--wait', '4'])
+    assert.deepEqual([running.outcome, running.started], ['waiting', true])
+    assert.equal(readFileSync(log, 'utf8'), '')
+    assert.equal(request(60, 'me', [review('failed')], ['--wait', '4']).outcome, 'requested')
     assert.equal(readFileSync(log, 'utf8'), 'human: api repos/o/r/issues/1/comments -f body=@codex review\n')
   } finally {
     rmSync(dir, { recursive: true, force: true })

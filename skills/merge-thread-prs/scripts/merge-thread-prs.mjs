@@ -117,13 +117,13 @@ import {
   codexRequestOf,
   fail,
   gh,
-  headTimeOf,
   latest,
   parsePullUrl,
   pass,
   pending,
   postCodexRequest,
   readCodex,
+  readHeadTime,
   readRequester,
   sleep,
 } from '../../repair-pr/scripts/codex-review.mjs'
@@ -485,7 +485,7 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: 
     autoMergeAllowed
     pullRequest(number: $number) {
       number title url state isDraft merged mergeable mergeStateStatus
-      headRefOid headRefName baseRefName author { login }
+      baseRefName author { login }
       autoMergeRequest { enabledAt } mergeCommit { oid }
       stack { number baseRefName }
       ${HEAD_TIME_PULL_FIELDS}
@@ -608,7 +608,7 @@ async function evaluatePull(target, accepted, history, requester) {
   const result = { ...base, ...verdictOf(pr, checks), checks }
   if (result.verdict === 'wait') {
     result.wakesWatch = wakesWatch(checks)
-    const headTime = headTimeOf(pr, pr.commits.nodes[0]?.commit)
+    const headTime = await readHeadTime(pr)
     const request = codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft: pr.isDraft, requester })
     if (request) result.codexRequest = request
   }

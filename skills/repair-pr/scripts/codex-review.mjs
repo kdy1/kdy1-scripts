@@ -219,28 +219,57 @@ function evaluateCodexReview(reactions, comments, states, headSha) {
   return pass(`+1, reviewed ${headSha.slice(0, 7)}`, { reviewed: true })
 }
 
-// The GraphQL fields of a pull request and of its head commit that headTimeOf
+// The GraphQL fields of a pull request and of its head commit that readHeadTime
 // needs.
-export const HEAD_TIME_PULL_FIELDS = `createdAt
+export const HEAD_TIME_PULL_FIELDS = `createdAt headRefOid headRefName headRepository { nameWithOwner }
       timelineItems(last: 10, itemTypes: [READY_FOR_REVIEW_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) { nodes {
         ... on ReadyForReviewEvent { createdAt }
         ... on HeadRefForcePushedEvent { createdAt }
       } }`
 export const HEAD_TIME_COMMIT_FIELDS = 'committedDate checkSuites(first: 20) { nodes { createdAt } }'
 
-// The time in milliseconds from which Codex can review the head commit. GitHub
-// does not give the time of a push. It creates the first check suites of a
-// commit at its push.
-export function headTimeOf(pr, commit) {
-  const suites = (commit?.checkSuites?.nodes ?? []).map((s) => Date.parse(s.createdAt))
-  const times = [pr.createdAt, commit?.committedDate, ...pr.timelineItems.nodes.map((n) => n.createdAt)].map((t) => Date.parse(t))
-  if (suites.length > 0) times.push(Math.min(...suites))
+// The time in milliseconds from which Codex can review the head commit.
+// pushTime: the result of pushTimeOf. Without it, the time is an estimate:
+// GitHub creates the first check suites of a commit at its first push. The
+// estimate is too early when the commit is older than its push to this branch,
+// for example because another branch had it before.
+export function headTimeOf(pr, commit, pushTime = null) {
+  const times = [pr.createdAt, ...pr.timelineItems.nodes.map((n) => n.createdAt)].map((t) => Date.parse(t))
+  if (pushTime !== null) times.push(pushTime)
+  else {
+    const suites = (commit?.checkSuites?.nodes ?? []).map((s) => Date.parse(s.createdAt))
+    times.push(Date.parse(commit?.committedDate))
+    if (suites.length > 0) times.push(Math.min(...suites))
+  }
   return Math.max(...times.filter((t) => !Number.isNaN(t)))
+}
+
+// activities: the REST activities of the head branch. The time in milliseconds
+// of the latest push that made headSha the head, or null when no activity has it.
+export function pushTimeOf(activities, headSha) {
+  const times = activities.filter((a) => a.after === headSha).map((a) => Date.parse(a.timestamp)).filter((t) => !Number.isNaN(t))
+  return times.length > 0 ? Math.max(...times) : null
+}
+
+// Reads the time from which Codex can review the head commit (see headTimeOf).
+// GitHub gives no activities when the head repository is deleted or not
+// readable, or when the branch is deleted. The estimate is then used.
+export async function readHeadTime(pr) {
+  let pushTime = null
+  if (pr.headRepository) {
+    try {
+      const ref = encodeURIComponent(`refs/heads/${pr.headRefName}`)
+      pushTime = pushTimeOf(JSON.parse(await gh(['api', `repos/${pr.headRepository.nameWithOwner}/activity?per_page=100&ref=${ref}`])), pr.headRefOid)
+    } catch {
+      // Use the estimate.
+    }
+  }
+  return headTimeOf(pr, pr.commits.nodes[0]?.commit, pushTime)
 }
 
 // Whether a comment "@codex review" is necessary. codex: the result of
 // evaluateCodex. inUse: true when Codex reviews pull requests in the
-// repository. headTime: the result of headTimeOf. requester: the login
+// repository. headTime: the result of readHeadTime. requester: the login
 // that posts the comment (see readRequester).
 //
 // null: no request is necessary. `blocked`: a request does not help. Else `at`
@@ -320,7 +349,7 @@ export async function postCodexRequest(target) {
 const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      url state isDraft headRefOid
+      url state isDraft
       ${HEAD_TIME_PULL_FIELDS}
       commits(last: 1) { nodes { commit { ${HEAD_TIME_COMMIT_FIELDS} } } }
     }
@@ -339,7 +368,7 @@ async function requestOne(target, requester) {
     apiAll(`repos/${target.repo}/issues/${target.number}/comments?per_page=100`),
   ])
   const { codex, inUse } = await readCodex({ target, createdAt: pr.createdAt, headSha, reactions, comments, history: new Map() })
-  const headTime = headTimeOf(pr, pr.commits.nodes[0]?.commit)
+  const headTime = await readHeadTime(pr)
   const request = codexRequestOf({ codex, comments, headSha, headTime, inUse, isDraft: pr.isDraft, requester })
   const result = { ...base, codex }
   if (!request) {

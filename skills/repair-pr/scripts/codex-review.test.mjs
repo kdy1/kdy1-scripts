@@ -15,6 +15,7 @@ import {
   headTimeOf,
   parsePullUrl,
   parseRequestArgs,
+  pushTimeOf,
 } from './codex-review.mjs'
 
 const HEAD = 'd8773a000f58cf40d5cbd88741873ef0711be90c'
@@ -159,6 +160,20 @@ test('headTimeOf: the latest event that lets Codex review the head commit', () =
   // A push: the first check suite, not a later one.
   assert.equal(time(pr(), commit('2026-12-10T00:00:00Z', '2026-12-10T05:00:00Z', '2026-12-10T02:00:00Z')), '2026-12-10T02:00:00.000Z')
   assert.equal(time(pr(), undefined), '2026-12-10T01:00:00.000Z')
+  // The known time of the push replaces the times of the commit, which can be
+  // earlier or later. The events of the pull request still count.
+  const push = Date.parse('2026-12-10T04:00:00Z')
+  assert.equal(time(pr(), commit('2026-12-10T00:00:00Z', '2026-12-10T02:00:00Z'), push), '2026-12-10T04:00:00.000Z')
+  assert.equal(time(pr(), commit('2026-12-11T00:00:00Z'), push), '2026-12-10T04:00:00.000Z')
+  assert.equal(time(pr('2026-12-10T05:00:00Z'), commit('2026-12-10T00:00:00Z'), push), '2026-12-10T05:00:00.000Z')
+})
+
+test('pushTimeOf: the latest push of the head commit', () => {
+  const activity = (after, timestamp) => ({ after, timestamp })
+  const activities = [activity(HEAD, '2026-12-10T04:00:00Z'), activity(OLD, '2026-12-10T03:00:00Z'), activity(HEAD, '2026-12-10T02:00:00Z')]
+  assert.equal(pushTimeOf(activities, HEAD), Date.parse('2026-12-10T04:00:00Z'))
+  assert.equal(pushTimeOf([activity(OLD, '2026-12-10T03:00:00Z')], HEAD), null)
+  assert.equal(pushTimeOf([], HEAD), null)
 })
 
 test('codexRequestOf: asks when Codex is quiet on the head commit', () => {
@@ -230,7 +245,11 @@ const out = (value) => console.log(JSON.stringify(value))
 const human = process.env.GH_BOT_AUTH === '0'
 if (args.includes('viewer')) out({ data: { viewer: { login: human ? process.env.TEST_VIEWER : 'my-app[bot]' } } })
 else if (args.includes('pullRequests(first')) out({ data: { repository: { pullRequests: { nodes: [{ createdAt: created, comments: { nodes: [{ body: 'x', author: { login: 'chatgpt-codex-connector' } }] }, reviews: { nodes: [] } }] } } } })
-else if (args.includes('graphql')) out({ data: { repository: { pullRequest: { url: 'https://github.com/o/r/pull/1', state: 'OPEN', isDraft: false, headRefOid: '${HEAD}', createdAt: created, timelineItems: { nodes: [] }, commits: { nodes: [{ commit: { committedDate: created, checkSuites: { nodes: [] } } }] } } } } })
+else if (args.includes('graphql')) out({ data: { repository: { pullRequest: { url: 'https://github.com/o/r/pull/1', state: 'OPEN', isDraft: false, headRefOid: '${HEAD}', headRefName: 'fix/a', headRepository: { nameWithOwner: 'fork/r' }, createdAt: created, timelineItems: { nodes: [] }, commits: { nodes: [{ commit: { committedDate: created, checkSuites: { nodes: [] } } }] } } } } })
+else if (args.includes('/activity')) {
+  if (!process.env.TEST_PUSHED || !args.includes('repos/fork/r/activity') || !args.includes('ref=refs%2Fheads%2Ffix%2Fa')) process.exit(1)
+  out([{ after: '${HEAD}', timestamp: process.env.TEST_PUSHED }])
+}
 else if (args.includes('--paginate')) out([args.includes('/comments') ? JSON.parse(process.env.TEST_COMMENTS) : []])
 else {
   appendFileSync(${JSON.stringify(log)}, (human ? 'human: ' : 'bot: ') + args + '\\n')
@@ -239,8 +258,8 @@ else {
 `)
     chmodSync(join(dir, 'gh'), 0o755)
     writeFileSync(log, '')
-    const request = (minutes, viewer = 'me', comments = [], options = []) => {
-      const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, TEST_VIEWER: viewer, TEST_COMMENTS: JSON.stringify(comments), GH_BOT_AUTH: '1', TEST_CREATED: new Date(Date.now() - minutes * 60_000).toISOString() }
+    const request = (minutes, viewer = 'me', comments = [], options = [], pushed = '') => {
+      const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, TEST_VIEWER: viewer, TEST_PUSHED: pushed, TEST_COMMENTS: JSON.stringify(comments), GH_BOT_AUTH: '1', TEST_CREATED: new Date(Date.now() - minutes * 60_000).toISOString() }
       const result = spawnSync(process.execPath, [SCRIPT, 'request', ...options, 'https://github.com/o/r/pull/1'], { env, encoding: 'utf8' })
       assert.equal(result.status, 0, result.stderr)
       return JSON.parse(result.stdout).pullRequests[0]
@@ -260,6 +279,14 @@ else {
     assert.equal(readFileSync(log, 'utf8'), '')
     assert.equal(request(60, 'me', [review('failed')], ['--wait', '4']).outcome, 'requested')
     assert.equal(readFileSync(log, 'utf8'), 'human: api repos/o/r/issues/1/comments -f body=@codex review\n')
+    // The requests for the previous head do not count for a head commit that
+    // was pushed later. Without the time of the push, the estimate counts them.
+    const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString()
+    const mine = [40, 30].map((minutes) => ({ user: { login: 'me' }, created_at: ago(minutes), updated_at: ago(minutes), body: '@codex review' }))
+    assert.equal(request(60, 'me', mine, [], ago(10)).outcome, 'requested')
+    assert.equal(request(60, 'me', mine, [], ago(35)).outcome, 'requested')
+    assert.equal(request(60, 'me', mine, [], ago(2)).outcome, 'waiting')
+    assert.equal(request(60, 'me', mine).outcome, 'blocked')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

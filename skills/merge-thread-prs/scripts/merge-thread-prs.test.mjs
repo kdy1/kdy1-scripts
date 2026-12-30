@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -361,4 +364,38 @@ test('parseArgs: --request-codex', () => {
   assert.equal(parseArgs(['check', url]).requestCodex, false)
   assert.equal(parseArgs(['check', '--request-codex', url]).requestCodex, true)
   assert.equal(parseArgs(['wait', '--interval', '60', '--request-codex', url]).requestCodex, true)
+})
+
+test('check does not count the Codex requests for a previous head commit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'merge-thread-prs-'))
+  try {
+    writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node
+const args = process.argv.slice(2).join(' ')
+const out = (value) => console.log(JSON.stringify(value))
+const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString()
+const request = (minutes) => ({ user: { login: 'me' }, created_at: ago(minutes), updated_at: ago(minutes), body: '@codex review' })
+if (args.includes('viewer')) out({ data: { viewer: { login: 'me' } } })
+else if (args.includes('pullRequests(first')) out({ data: { repository: { pullRequests: { nodes: [{ createdAt: ago(60), comments: { nodes: [{ body: 'x', author: { login: 'chatgpt-codex-connector' } }] }, reviews: { nodes: [] } }] } } } })
+else if (args.includes('graphql')) out({ data: { repository: { defaultBranchRef: { name: 'main' }, autoMergeAllowed: false, pullRequest: {
+  number: 1, title: 't', url: 'https://github.com/o/r/pull/1', state: 'OPEN', isDraft: false, merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+  headRefOid: '${HEAD}', headRefName: 'fix/a', headRepository: { nameWithOwner: 'fork/r' }, baseRefName: 'main', createdAt: ago(60), timelineItems: { nodes: [] },
+  commits: { nodes: [{ commit: { oid: '${HEAD}', committedDate: ago(60), checkSuites: { nodes: [] } } }] },
+} } } })
+else if (args.includes('repos/fork/r/activity') && args.includes('ref=refs%2Fheads%2Ffix%2Fa')) out([{ after: '${HEAD}', timestamp: ago(10) }])
+else if (args.includes('/comments')) out([[request(40), request(30)]])
+else if (args.includes('/check-runs')) out([{ check_runs: [] }])
+else if (args.includes('/branches/main') && !args.includes('/rules/')) out({})
+else if (args.includes('--paginate')) out([[]])
+else if (args.includes('/contents/')) out([])
+else process.exit(1)
+`)
+    chmodSync(join(dir, 'gh'), 0o755)
+    const env = { ...process.env, PATH: dir + delimiter + process.env.PATH }
+    const result = spawnSync(process.execPath, [SCRIPT, 'check', 'https://github.com/o/r/pull/1'], { env, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr + result.stdout)
+    const [pull] = JSON.parse(result.stdout).pullRequests
+    assert.deepEqual([pull.verdict, pull.codexRequest.due], ['wait', true])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

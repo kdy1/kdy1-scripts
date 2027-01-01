@@ -137,10 +137,50 @@ do the tasks one after the other in this conversation. Work directly only when
 it needs a few commands, or when subagents are not available. In that case, say
 so in the report.
 
-This invocation authorizes the subagents. In Claude Code, use the `Agent` tool.
-In other agents, use the tool that starts subagents. Start all subagents of a
-wave in one message, before you wait for the first one. They use the model of
-this session, unless the human names another one.
+This invocation authorizes the subagents. Start all subagents of a wave in one
+message, before you wait for the first one.
+
+### Subagent models and delegation
+
+For the coordinator session itself (for example in a scheduled task), use a
+high-reasoning model such as `claudeAgent/claude-opus-5-6` (`effort: high`) or
+`codex/gpt-6.3-astra` (`reasoningEffort: high`), or
+`claudeAgent/claude-sonnet-5-6` (`effort: high`) for lower cost.
+
+For subagents, route each task by tier so complex analysis uses a stronger
+model and routine, sharded, or mechanical work stays low-cost:
+
+| Tier | Default preference order | Tasks |
+| --- | --- | --- |
+| `complex` | `codex/gpt-6.2-sol` (`high`) → `claudeAgent/claude-sonnet-5-6` (`high`) → `codex/gpt-6.3-astra` (`high`) → `claudeAgent/claude-opus-5-6` (`high`) → `antigravity/gemini-4-neon` (`high`) → `antigravity/gemini-4-carbon` (`high`) | Green default branch, Flaky CI, Job selection (investigation and implementation), CI time, Workflow permissions, Meaningless tests, Missing regression tests, complex behavior implementations, and `$repair-pr` runs that edit code. |
+| `standard` | `omp/cloudflare-coding/dynamic/deepseek-v4.1-flash` (`high`) → `codex/dynamic/deepseek-v4.1-flash` (`high`) → `codex/gpt-6-luna` (`xhigh`) → `claudeAgent/claude-haiku-5-5` (`high`) | Security alerts, Dependencies and duplicate versions, Dead code and expired workarounds, Duplicate helpers and Large files (investigation), Broken external links, Outdated documentation, Issue tracker shards (10–15 issues each), read-only PR triage, and Verification wave (prefer a different model family via `verifiers.for*`). |
+| `simple` | `omp/cloudflare-coding/dynamic/deepseek-v4.1-flash` (`low`) → `codex/dynamic/deepseek-v4.1-flash` (`low`) → `claudeAgent/claude-haiku-5-5` (`medium`) → `codex/gpt-6-luna` (`medium`) | Deterministic, spec-complete implementations such as identical helper reuse and mechanical file splits. |
+
+When T3 `delegate_task` is available:
+
+1. Call `orchestrator_capabilities` once before the first wave and save the
+   response JSON to a scratch file outside tracked source.
+2. Run:
+
+   ```sh
+   node <SKILL_DIR>/scripts/select-target.mjs <capabilities-json> --all
+   ```
+
+   Pass `--model`, `--provider`, or `--option ID=VALUE` only when the human
+   explicitly names a subagent model or setting. If a human-requested target is
+   unavailable, stop and report the blocker instead of substituting another
+   model.
+3. Launch a subagent with T3 `delegate_task` (`mode: "async"`, the selected
+   `target`, and a unique `clientRequestId`) whenever `select-target.mjs`
+   returns `tool: "delegate_task"`. A single-model harness (such as `omp`)
+   cannot launch cross-provider models through its native subagent tool. Use
+   the native subagent tool (Claude `Agent`, Codex `spawn_agent`, or similar)
+   only when `tool: "native"` (same provider, model, and options as the current
+   session).
+
+When T3 `delegate_task` is unavailable (for example in standalone Claude Code),
+use the native subagent tool with the session model and note in the report that
+tiered model routing did not apply.
 
 1. **Survey (coordinator).** Run the surveys at the same time, and save the
    outputs. Subagents read these files and do not repeat the surveys.
@@ -148,7 +188,8 @@ this session, unless the human names another one.
    Split a large task into independent parts: one subagent for each root cause of
    a red or flaky job, for each blocked Renovate pull request, for each package or
    area with many code or test candidates, for each lockfile with security
-   alerts, and for each group of about ten issues.
+   alerts, and for each group of 10 to 15 issues (never assign a whole backlog
+   of dozens or hundreds of issues to one subagent).
    Each one returns the proven changes, the candidates without proof, and the
    files that each change touches. The subagents for a red default branch, for a
    flaky job, and for a Renovate pull request continue directly with the fix,
@@ -157,12 +198,18 @@ this session, unless the human names another one.
    results, and make the [units](#units-and-order-of-the-pull-requests). Units
    that touch the same lines or lockfile become one stack.
 4. **Implementation wave.** Start one subagent for each independent unit, and one
-   for each stack, which makes its layers from bottom to top.
+   for each stack, which makes its layers from bottom to top. Use `simple` for
+   deterministic single-fix cleanups and `complex` for behavior, CI, or
+   concurrency changes.
 5. **Verification wave.** For each unit that removes, unifies, or moves code,
-   removes a test or a job, or reduces permissions, and for each issue to close,
-   start a subagent that did not work on it. Give it the diff or the issue and the
-   claim, but not your opinion. Its job is to prove the claim wrong. One subagent
-   can verify several small units. Correct or drop each unit that it disproves.
+   removes a test or a job, or reduces permissions, and for every batch of
+   issues to close, start a subagent that did not work on it. Never close issues
+   solely from an investigator's summary or scripts without an independent
+   verifier. Use the cross-model verifier target (`verifiers.forComplex`,
+   `verifiers.forStandard`, or `verifiers.forSimple`) when available. Give it
+   the diff or the issues and the claim, but not your opinion. Its job is to
+   prove the claim wrong. One subagent can verify several small units. Correct
+   or drop each unit or issue closure that it disproves.
 6. **Publish (coordinator).** Read each diff and its evidence. Then publish.
 
 Do not wait for a whole wave when one result is ready: continue with its next

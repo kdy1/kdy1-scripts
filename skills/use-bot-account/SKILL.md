@@ -27,11 +27,11 @@ Nothing else starts this skill: not that it is installed or loaded, not task sim
 
 | Command | Use |
 | --- | --- |
-| `activate [--repo OWNER/REPO]` | Register the thread. Without `--repo`, the target is the repository in the working directory (the `gh repo set-default` remote, else `upstream`, `github`, `origin`). Prints `active`, `login`, `email`, `humanLogin`, `repo`, and `installations`, or `active: false` and a `reason`. When it fails, it also removes an earlier registration, so the thread uses the human account. |
+| `activate [--repo OWNER/REPO]` | Register the thread. Without `--repo`, the target is the repository in the working directory (the `gh repo set-default` remote, else `upstream`, `github`, `origin`). Prints `active`, `login`, `email`, `humanLogin`, `repo`, `humanRepo`, and `installations`, or `active: false` and a `reason`. When it fails, it also removes an earlier registration, so the thread uses the human account. |
 | `status` | Show the `gh-bot-auth` status of the thread. |
 | `deactivate` | Remove the registration of the thread. |
-| `check-commits [RANGE]` | Check that the bot is the author and the committer of each commit in `RANGE` (default `@{upstream}..HEAD`). Exit code 1 and a `notBot` list when it is not. |
-| `reauthor BASE` | Make the bot the author and committer of each commit in `BASE..HEAD`. It refuses an inactive thread, uncommitted changes, merge commits, and commits that are on a remote. |
+| `check-commits [RANGE]` | Check that the bot is the author and the committer of each commit in `RANGE` (default `@{upstream}..HEAD`). Exit code 1 and a `notBot` list when it is not. In a human repository, it checks nothing and reports `humanRepo: true`. |
+| `reauthor BASE` | Make the bot the author and committer of each commit in `BASE..HEAD`. It refuses an inactive thread, a human repository, uncommitted changes, merge commits, and commits that are on a remote. |
 
 Exit code 2 is a usage error or a failed command; read the message on stderr.
 
@@ -43,6 +43,7 @@ Do this first, before any commit, push, or GitHub read or write of the task. Do 
 2. Run `node <skill>/scripts/bot-account.mjs activate [--repo OWNER/REPO]`.
 3. Act on the result:
    - `active: true`: report in one line the bot login and the repository. Keep `humanLogin` for the rules below.
+   - `active: true` with `humanRepo: true`: report in one line that the human's configuration keeps the human account for this repository, and continue with the task. See [Repositories that keep the human account](#repositories-that-keep-the-human-account).
    - `reason: "not installed"` or `"not configured"`: report that `gh-bot-auth` is not set up and point to its [set-up steps](https://github.com/kdy1/kdy1-scripts/tree/main/tools/gh-bot-auth#set-up). Do not install or configure it.
    - Another `active: false` reason, for example shims that are not first in `PATH`, or an app that is not installed for the owner: report the reason.
 
@@ -59,6 +60,15 @@ Activate again when the task moves to a repository of another owner. The registr
 - **Commit trailers do not change.** Add the `Co-Authored-By:` trailers that the session instructions require, as usual.
 - **Do not fall back.** When a `git` or `gh` command fails because of permissions, for example a 403 for an owner without an installation, report it. Do not repeat the command with the human account.
 - **One exception: the Codex review request.** Codex refuses `@codex review` from a bot. The scripts of `$repair-pr` and `$merge-thread-prs` thus post this comment from the human account, with `GH_BOT_AUTH=0` for only that request. Let the scripts do it. Do not post the comment yourself, and do not use this exception for another command.
+
+## Repositories that keep the human account
+
+The human can list repositories in [`humanRepos`](https://github.com/kdy1/kdy1-scripts/tree/main/tools/gh-bot-auth#repositories-that-keep-your-account) of the local `gh-bot-auth` config. In a registered thread, the shims then use the human account for these repositories and the bot for all others. They check each command, so the thread stays registered.
+
+- Use `git` and `gh` from `PATH` as usual. Do not force an account with `GH_BOT_AUTH`.
+- In these repositories, `@me` is the human, commits have the human as author, and the T3 Code tools are permitted for writes. Do not run `reauthor`.
+- Change `humanRepos` only when the human asks for it. Do not add a repository because a command failed with the bot.
+- The list can contain private repositories. Do not write its entries in commits, PRs, issues, or comments of other repositories.
 
 ## Subagents and delegated tasks
 

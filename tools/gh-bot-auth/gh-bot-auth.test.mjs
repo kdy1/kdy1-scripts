@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createVerify } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appJwt, Client, main, ownerFromGhArgs, ownerFromUrl, threadKey } from "./gh-bot-auth.mjs";
+import { appJwt, Client, isHumanRepo, main, ownerFromGhArgs, ownerFromUrl, parseGitArgs, readConfig, targetFromGhArgs, threadKey } from "./gh-bot-auth.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -72,6 +72,43 @@ test("ownerFromGhArgs finds the target owner", () => {
   assert.equal(ownerFromGhArgs(["pr", "list"], { GH_REPO: "o9/r" }), "o9");
 });
 
+test("targetFromGhArgs finds the repository name", () => {
+  const cases = [
+    [["pr", "view", "1", "-R", "o/r"], "o", "r"],
+    [["pr", "merge", "https://github.com/o/r/pull/4"], "o", "r"],
+    [["repo", "view", "o/r"], "o", "r"],
+    [["api", "repos/o/r/issues", "-f", "body=see https://github.com/x/y/pull/1"], "o", "r"],
+    [["api", "/orgs/o/members"], "o", null],
+    [["api", "graphql", "-F", "owner=o", "-F", "name=r", "-f", "query=query { x }"], "o", "r"],
+    [["api", "graphql", "-f", 'query=query { repository(owner: "o", name: "r") { id } }'], "o", "r"],
+    [["api", "graphql", "-f", 'query=query { resource(url: "https://github.com/o/r") { id } }'], "o", "r"],
+    [["search", "issues", "is:open repo:o/r"], "o", "r"],
+    [["search", "issues", "org:o is:open"], "o", null],
+  ];
+  for (const [args, owner, name] of cases) assert.deepEqual(targetFromGhArgs(args, {}), { owner, name }, args.join(" "));
+  assert.equal(targetFromGhArgs(["pr", "create", "--body", "See https://github.com/x/y/pull/1"], {}), null);
+});
+
+test("parseGitArgs separates global options and finds a repository URL", () => {
+  assert.deepEqual(parseGitArgs(["-C", "/x", "--no-pager", "log", "-1"]), { gitOptions: ["-C", "/x", "--no-pager"], url: null });
+  assert.deepEqual(parseGitArgs(["clone", "--depth", "1", "git@github.com:o/r.git", "dir"]).url, { owner: "o", name: "r" });
+  assert.equal(parseGitArgs(["commit", "-m", "https://github.com/o/r"]).url, null);
+});
+
+test("humanRepos matches a repository or all repositories of an owner", scratch(async ({ env }) => {
+  const config = { humanRepos: ["Me/App", "team/*"] };
+  assert.equal(isHumanRepo({ owner: "me", name: "app" }, config), true);
+  assert.equal(isHumanRepo({ owner: "me", name: "other" }, config), false);
+  assert.equal(isHumanRepo({ owner: "me", name: null }, config), false);
+  assert.equal(isHumanRepo({ owner: "Team", name: null }, config), true);
+  assert.equal(isHumanRepo(null, config), false);
+  assert.deepEqual(readConfig(env).humanRepos, []);
+  for (const humanRepos of ["me/app", ["me"], ["*/*"]]) {
+    writeFileSync(join(env.XDG_CONFIG_HOME, "gh-bot-auth", "config.json"), JSON.stringify({ appId: 42, privateKeyPath: "k", humanRepos }));
+    assert.throws(() => readConfig(env), /humanRepos must be/);
+  }
+}));
+
 test("ownerFromUrl reads https and ssh remotes of github.com only", () => {
   assert.equal(ownerFromUrl("https://github.com/o/r.git"), "o");
   assert.equal(ownerFromUrl("git@github.com:o/r.git"), "o");
@@ -80,7 +117,6 @@ test("ownerFromUrl reads https and ssh remotes of github.com only", () => {
 });
 
 test("appJwt is an RS256 token for the app", scratch(async ({ env }) => {
-  const { readConfig } = await import("./gh-bot-auth.mjs");
   const [h, p, s] = appJwt(readConfig(env), 1_700_000_000_000).split(".");
   assert.deepEqual(JSON.parse(Buffer.from(p, "base64url")), { iat: 1_699_999_940, exp: 1_700_000_480, iss: "42" });
   const verifier = createVerify("RSA-SHA256");
@@ -187,4 +223,60 @@ test("the shims pass through outside a registered thread and use the bot inside 
   assert.equal(run("gh", ["pr", "list", "-R", "Org/r"], delegated), "gh token=none args=pr list -R Org/r");
   writeFileSync(join(state, "threads", threadKey(delegated)), JSON.stringify({ repo: "Org/r" }));
   assert.equal(run("gh", ["pr", "list", "-R", "Org/r"], delegated), "gh token=cached-2 args=pr list -R Org/r");
+}));
+
+// Run the real shim with the real git, and with a fake gh that prints its account.
+test("commands for a human repository use the normal account in a registered thread", scratch(async ({ dir, env }) => {
+  const shims = join(dir, "shims"), real = join(dir, "real");
+  mkdirSync(shims); mkdirSync(real);
+  for (const name of ["gh", "git"]) symlinkSync(join(here, "shim.sh"), join(shims, name));
+  symlinkSync(join(here, "gh-bot-auth.mjs"), join(shims, "gh-bot-auth"));
+  writeFileSync(join(real, "gh"), '#!/bin/sh\necho "${GH_TOKEN:-none} ${GH_BOT_AUTH:-unset}"\n', { mode: 0o755 });
+  writeFileSync(join(env.XDG_CONFIG_HOME, "gh-bot-auth", "config.json"), JSON.stringify({ appId: 42, privateKeyPath: join(dir, "key.pem"), humanRepos: ["Org/mine"] }));
+  const cache = join(env.XDG_CACHE_HOME, "gh-bot-auth"), state = join(env.XDG_STATE_HOME, "gh-bot-auth");
+  mkdirSync(join(cache, "tokens"), { recursive: true });
+  mkdirSync(join(state, "threads"), { recursive: true });
+  writeFileSync(join(cache, "installations.json"), JSON.stringify({ appId: "42", fetchedAt: Date.now(), items: [{ id: 2, owner: "Org" }] }));
+  writeFileSync(join(cache, "tokens", "2.json"), JSON.stringify({ token: "bot-token", expiresAt: new Date(Date.now() + 3600e3).toISOString() }));
+  writeFileSync(join(cache, "identity.json"), JSON.stringify({ appId: "42", login: "my-bot[bot]", name: "my-bot[bot]", email: "bot@example.com" }));
+  writeFileSync(join(state, "identity"), "my-bot[bot]\nbot@example.com\n");
+
+  // Link the real git: an installed shim in PATH and this shim would run each other.
+  const git = process.env.PATH.split(":").map((d) => join(d, "git")).find((f) => existsSync(f) && !readFileSync(f, "utf8").includes("gh-bot-auth shim"));
+  symlinkSync(git, join(real, "git"));
+  const base = { ...env, PATH: `${shims}:${real}:${process.env.PATH}`, T3CODE_THREAD_ID: "a", GIT_CONFIG_NOSYSTEM: "1" };
+  writeFileSync(join(dir, ".gitconfig"), "[user]\n\tname = Me\n\temail = me@example.com\n");
+  const run = (name, args, cwd, extra = {}) => {
+    const r = spawnSync(join(shims, name), args, { cwd, encoding: "utf8", env: { ...base, ...extra } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const mine = join(dir, "mine"), other = join(dir, "other");
+  for (const [path, name] of [[mine, "mine"], [other, "other"]]) {
+    run("git", ["init", "-q", path], dir);
+    run("git", ["remote", "add", "origin", `git@github.com:Org/${name}.git`], path);
+  }
+  const activated = JSON.parse(run("gh-bot-auth", ["activate", "--repo", "Org/mine"], dir));
+  assert.equal(activated.active, true);
+  assert.equal(activated.humanRepo, true);
+
+  const author = (cwd, extra) => {
+    run("git", ["commit", "-q", "--allow-empty", "-m", "x"], cwd, extra);
+    return run("git", ["log", "-1", "--format=%ae %ce"], cwd);
+  };
+  assert.equal(author(mine), "me@example.com me@example.com");
+  assert.equal(author(other), "bot@example.com bot@example.com");
+  assert.equal(author(mine, { GH_BOT_AUTH: "1" }), "bot@example.com bot@example.com");
+  // -C selects the repository, not the working directory.
+  run("git", ["-C", mine, "commit", "-q", "--allow-empty", "-m", "y"], other);
+  assert.equal(run("git", ["log", "-1", "--format=%ae"], mine), "me@example.com");
+
+  assert.equal(run("gh", ["pr", "list"], mine), "none 0");
+  assert.equal(run("gh", ["pr", "list"], other), "bot-token unset");
+  assert.equal(run("gh", ["pr", "list", "-R", "org/MINE"], other), "none 0");
+  assert.equal(run("gh", ["pr", "list", "-R", "Org/other"], mine), "bot-token unset");
+  assert.equal(run("gh", ["pr", "create", "--body", "See https://github.com/Org/other/pull/1"], mine), "none 0");
+  assert.equal(run("gh", ["pr", "list"], mine, { GH_BOT_AUTH: "1" }), "bot-token 1");
+  assert.equal(JSON.parse(run("gh-bot-auth", ["status", "--json"], mine)).humanRepo, true);
+  assert.equal(JSON.parse(run("gh-bot-auth", ["status", "--json"], other)).humanRepo, false);
 }));

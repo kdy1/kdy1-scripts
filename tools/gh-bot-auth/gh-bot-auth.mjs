@@ -21,11 +21,13 @@ const help = `Usage:
   gh-bot-auth token [--owner OWNER | --repo OWNER/REPO]
   gh-bot-auth gh-token -- <gh arguments>
   gh-bot-auth identity --shell
+  gh-bot-auth git-account -- <git arguments>
   gh-bot-auth git-credential <get|store|erase>
 
 activate registers the current agent thread (CODEX_THREAD_ID, else
 T3CODE_THREAD_ID, else OPENCODE_SESSION_ID). In a registered thread, the
 gh and git shims use the bot.
+Commands for a repository in humanRepos of the config use the normal account.
 GH_BOT_AUTH=1 forces the bot and GH_BOT_AUTH=0 forces the normal account.
 `;
 
@@ -65,7 +67,23 @@ export function readConfig(env = process.env) {
   if (!appId) throw new Error(`${p.config}: appId is required`);
   const keyPath = String(raw.privateKeyPath ?? "").replace(/^~(?=\/|$)/, p.home);
   if (!keyPath) throw new Error(`${p.config}: privateKeyPath is required`);
-  return { appId, keyPath, defaultOwner: raw.defaultOwner ? String(raw.defaultOwner) : null };
+  const humanRepos = raw.humanRepos ?? [];
+  if (!Array.isArray(humanRepos) || !humanRepos.every((x) => typeof x === "string" && /^[^/\s*]+\/(?:\*|[^/\s*]+)$/.test(x))) {
+    throw new Error(`${p.config}: humanRepos must be a list of OWNER/REPO or OWNER/* entries`);
+  }
+  return { appId, keyPath, defaultOwner: raw.defaultOwner ? String(raw.defaultOwner) : null, humanRepos };
+}
+
+// True when the config keeps the normal account for the target, which is
+// { owner, name }. Without a name, only an OWNER/* entry matches.
+export function isHumanRepo(target, config) {
+  if (!target || !config) return false;
+  const owner = target.owner.toLowerCase();
+  const name = target.name?.toLowerCase();
+  return config.humanRepos.some((entry) => {
+    const [o, n] = entry.toLowerCase().split("/");
+    return o === owner && (n === "*" || n === name);
+  });
 }
 
 function requireConfig(env) {
@@ -199,68 +217,90 @@ export class Client {
   }
 }
 
-const ownerOf = (repo) => {
+// Read [github.com/]OWNER/REPO as { owner, name }.
+function parseRepo(repo) {
   const parts = String(repo).replace(/\.git$/, "").split("/").filter(Boolean);
   if (parts.length === 3 && parts[0] !== "github.com") return null;
-  return parts.length >= 2 ? parts[parts.length - 2] : null;
-};
-
-export function ownerFromUrl(url) {
-  const m = String(url).match(/^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[/:]([^/]+)\/[^/]+?(?:\.git)?\/?$/);
-  return m ? m[1] : null;
+  return parts.length >= 2 ? { owner: parts[parts.length - 2], name: parts[parts.length - 1] } : null;
 }
+
+const ownerOf = (repo) => parseRepo(repo)?.owner ?? null;
+
+export function repoFromUrl(url) {
+  const m = String(url).match(/^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/);
+  return m ? { owner: m[1], name: m[2] } : null;
+}
+
+export const ownerFromUrl = (url) => repoFromUrl(url)?.owner ?? null;
 
 // Value-taking flags of `gh api`, whose values are not the endpoint.
 const API_VALUE_FLAGS = new Set(["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--hostname", "-q", "--jq", "-t", "--template", "--input", "--cache", "-p", "--preview"]);
 
-// Find the repository owner that a gh command targets, from the most specific
-// source to the least specific one. Returns null when the arguments do not
-// name one; the caller then uses the current repository.
-export function ownerFromGhArgs(args, env = process.env) {
-  if (env.GH_REPO) return ownerOf(env.GH_REPO);
+// Find the repository that a gh command targets, from the most specific source
+// to the least specific one, as { owner, name }. The name is null when the
+// arguments name only an owner. Returns null when they name neither; the caller
+// then uses the current repository.
+export function targetFromGhArgs(args, env = process.env) {
+  if (env.GH_REPO) return parseRepo(env.GH_REPO);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if ((a === "-R" || a === "--repo") && args[i + 1]) return ownerOf(args[i + 1]);
-    if (a.startsWith("--repo=")) return ownerOf(a.slice(7));
-    if (/^-R[^-]/.test(a)) return ownerOf(a.slice(2));
+    if ((a === "-R" || a === "--repo") && args[i + 1]) return parseRepo(args[i + 1]);
+    if (a.startsWith("--repo=")) return parseRepo(a.slice(7));
+    if (/^-R[^-]/.test(a)) return parseRepo(a.slice(2));
   }
-  for (const a of args) {
-    const url = a.match(/https?:\/\/github\.com\/([^/\s]+)\/[^/\s]+/);
-    if (url) return url[1];
-  }
+  // gh repo view|clone|edit|... OWNER/REPO
+  if (args[0] === "repo" && /^[\w.-]+\/[\w.-]+$/.test(args[2] ?? "")) return parseRepo(args[2]);
   const texts = [...args];
-  if (args[0] === "api") {
+  const isApi = args[0] === "api";
+  if (isApi) {
     let endpoint = null;
     for (let i = 1; i < args.length; i++) {
       if (API_VALUE_FLAGS.has(args[i])) { i++; continue; }
       if (!args[i].startsWith("-")) { endpoint = args[i]; break; }
     }
-    const m = endpoint?.replace(/^\//, "").match(/^(?:repos|orgs|users)\/([^/?{]+)/);
-    if (m) return decodeURIComponent(m[1]);
+    const path = endpoint?.replace(/^\//, "");
+    const repo = path?.match(/^repos\/([^/?{]+)\/([^/?{]+)/);
+    if (repo) return { owner: decodeURIComponent(repo[1]), name: decodeURIComponent(repo[2]) };
+    const owner = path?.match(/^(?:repos|orgs|users)\/([^/?{]+)/);
+    if (owner) return { owner: decodeURIComponent(owner[1]), name: null };
     // A search endpoint has its qualifiers in the encoded query string.
     if (endpoint) { try { texts.push(decodeURIComponent(endpoint.replace(/\+/g, " "))); } catch { /* not encoded */ } }
+  }
+  // Outside gh api, a URL is a target only when it is a full argument. A URL
+  // in the text of a title or a body is not one.
+  for (const a of args) {
+    const url = a.match(isApi ? /https?:\/\/github\.com\/([^/\s"]+)\/([^/\s"?#]+)/ : /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s?#]+)\S*$/);
+    if (url) return { owner: url[1], name: url[2].replace(/\.git$/, "") };
+  }
+  if (isApi) {
+    const fields = [];
     for (let i = 1; i < args.length; i++) {
-      if (!["-f", "-F", "--field", "--raw-field"].includes(args[i])) continue;
-      const field = args[i + 1] ?? "";
+      if (["-f", "-F", "--field", "--raw-field"].includes(args[i])) fields.push(args[i + 1] ?? "");
+    }
+    const name = fields.map((f) => f.match(/^(?:repo|repository|name)=([^/\s{]+)$/)?.[1]).find(Boolean) ?? null;
+    for (const field of fields) {
       const named = field.match(/^(?:owner|login|org)=([^\s{]+)$/);
-      if (named) return named[1];
-      const repo = field.match(/^(?:repo|repository|nameWithOwner)=([^/\s]+)\/[^\s]+$/);
-      if (repo) return repo[1];
+      if (named) return { owner: named[1], name };
+      const repo = field.match(/^(?:repo|repository|nameWithOwner)=([^/\s]+)\/([^/\s]+)$/);
+      if (repo) return { owner: repo[1], name: repo[2] };
       const literal = field.match(/^query=[\s\S]*?\b(?:owner|login)\s*:\s*"([^"]+)"/);
-      if (literal) return literal[1];
+      if (literal) return { owner: literal[1], name: field.match(/\brepository\s*\([^)]*\bname\s*:\s*"([^"]+)"/)?.[1] ?? null };
     }
   }
   for (const a of texts) {
-    const q = a.match(/\b(?:repo:([^/\s]+)\/|org:|user:)([^\s/]+)?/);
-    if (q) return q[1] ?? q[2];
+    const q = a.match(/\b(?:repo:([^/\s]+)\/([^/\s"&]+)|(?:org|user):([^\s/"&]+))/);
+    if (q) return q[1] ? { owner: q[1], name: q[2] } : { owner: q[3], name: null };
   }
   return null;
 }
 
-// The owner of the repository in the working directory, as gh resolves it: the
-// remote that `gh repo set-default` marked, else upstream, github, origin.
-export function ownerFromCwd(cwd = process.cwd(), env = process.env) {
-  const r = spawnSync("git", ["-C", cwd, "config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"], { encoding: "utf8", env: { ...env, GH_BOT_AUTH: "0" } });
+export const ownerFromGhArgs = (args, env) => targetFromGhArgs(args, env)?.owner ?? null;
+
+// The repository in the working directory, as gh resolves it: the remote that
+// `gh repo set-default` marked, else upstream, github, origin. gitOptions are
+// global git options, such as -C, that select another repository.
+export function repoFromCwd(cwd = process.cwd(), env = process.env, gitOptions = []) {
+  const r = spawnSync("git", [...gitOptions, "config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"], { cwd, encoding: "utf8", env: { ...env, GH_BOT_AUTH: "0" } });
   if (r.status !== 0) return null;
   const remotes = new Map();
   for (const line of r.stdout.split("\n")) {
@@ -272,15 +312,39 @@ export function ownerFromCwd(cwd = process.cwd(), env = process.env) {
   }
   for (const entry of remotes.values()) {
     if (!entry["gh-resolved"]) continue;
-    if (entry["gh-resolved"] === "base") { const o = ownerFromUrl(entry.url); if (o) return o; }
-    else { const o = ownerOf(entry["gh-resolved"]); if (o) return o; }
+    const repo = entry["gh-resolved"] === "base" ? repoFromUrl(entry.url) : parseRepo(entry["gh-resolved"]);
+    if (repo) return repo;
   }
-  const names = ["upstream", "github", "origin", ...remotes.keys()];
-  for (const name of names) {
-    const o = remotes.has(name) && ownerFromUrl(remotes.get(name).url);
-    if (o) return o;
+  for (const name of ["upstream", "github", "origin", ...remotes.keys()]) {
+    const repo = remotes.has(name) && repoFromUrl(remotes.get(name).url);
+    if (repo) return repo;
   }
   return null;
+}
+
+const ownerFromCwd = (cwd, env) => repoFromCwd(cwd, env)?.owner ?? null;
+
+// The target of a command: the one that its arguments name, else the
+// repository in the working directory, else the repository of the thread.
+function resolveTarget(named, { env, gitOptions }) {
+  if (named?.name) return named;
+  const current = repoFromCwd(process.cwd(), env, gitOptions);
+  if (named) return current?.owner.toLowerCase() === named.owner.toLowerCase() ? current : named;
+  const thread = threadRecord(env)?.repo;
+  return current ?? (thread ? parseRepo(thread) : null);
+}
+
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"]);
+const GIT_URL_COMMANDS = new Set(["clone", "fetch", "pull", "push", "ls-remote"]);
+
+// Split git arguments into the global options and the repository URL, if the
+// command names one.
+export function parseGitArgs(args) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith("-")) i += GIT_VALUE_OPTIONS.has(args[i]) ? 2 : 1;
+  const gitOptions = args.slice(0, i);
+  const url = GIT_URL_COMMANDS.has(args[i]) ? args.slice(i + 1).map(repoFromUrl).find(Boolean) ?? null : null;
+  return { gitOptions, url };
 }
 
 function parseCredential(text) {
@@ -324,12 +388,13 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
         active: !!(config && thread),
         threadKey: threadKey(env),
         repo: thread?.repo ?? null,
+        humanRepo: isHumanRepo(resolveTarget(null, { env }), config),
         login: config ? (await client().identity()).login : null,
         installations: config ? (await client().installations()).map((x) => x.owner) : [],
         shims: { gh: shimStatus("gh", env), git: shimStatus("git", env) },
       };
       out(args.includes("--json") ? `${JSON.stringify(status, null, 2)}\n`
-        : `configured: ${status.configured}\nactive: ${status.active}\nlogin: ${status.login ?? "-"}\ninstallations: ${status.installations.join(", ") || "-"}\n`);
+        : `configured: ${status.configured}\nactive: ${status.active}\nhuman repository: ${status.humanRepo}\nlogin: ${status.login ?? "-"}\ninstallations: ${status.installations.join(", ") || "-"}\n`);
       return 0;
     }
     case "activate": {
@@ -341,11 +406,12 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
       if (reason) { out(`${JSON.stringify({ active: false, reason })}\n`); return 0; }
       const c = client();
       const identity = await c.identity();
-      if (repo) await c.token(ownerOf(repo));
+      const humanRepo = isHumanRepo(repo ? parseRepo(repo) : repoFromCwd(process.cwd(), env), config);
+      if (repo && !humanRepo) await c.token(ownerOf(repo));
       const shims = { gh: shimStatus("gh", env).shim, git: shimStatus("git", env).shim };
       if (!shims.gh || !shims.git) { out(`${JSON.stringify({ active: false, reason: "the gh and git shims are not first in PATH", shims })}\n`); return 0; }
       writePrivate(join(p.threads, key), JSON.stringify({ repo, activatedAt: new Date().toISOString() }));
-      out(`${JSON.stringify({ active: true, threadKey: key, login: identity.login, email: identity.email, repo })}\n`);
+      out(`${JSON.stringify({ active: true, threadKey: key, login: identity.login, email: identity.email, repo, humanRepo })}\n`);
       return 0;
     }
     case "deactivate": {
@@ -356,7 +422,9 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
     }
     case "whoami": {
       if (args.includes("--human")) { out(`${humanLogin(env)}\n`); return 0; }
-      out(`${threadRecord(env) && readConfig(env) ? (await client().identity()).login : humanLogin(env)}\n`);
+      const config = threadRecord(env) && readConfig(env);
+      const human = !config || (env.GH_BOT_AUTH !== "1" && isHumanRepo(resolveTarget(null, { env }), config));
+      out(`${human ? humanLogin(env) : (await client().identity()).login}\n`);
       return 0;
     }
     case "token": {
@@ -365,13 +433,21 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
       return 0;
     }
     case "gh-token": {
-      // Called by the gh shim. Print nothing for a host other than github.com,
-      // so that gh uses its normal authentication there.
+      // Called by the gh shim. Print nothing for a host other than github.com
+      // and for a human repository, so that gh uses its normal authentication.
       const ghArgs = args[0] === "--" ? args.slice(1) : args;
       const hostname = option("--hostname") ?? env.GH_HOST;
       if (hostname && hostname !== "github.com") return 0;
-      const owner = ownerFromGhArgs(ghArgs, env) ?? ownerFromCwd(process.cwd(), env);
+      const named = targetFromGhArgs(ghArgs, env);
+      if (env.GH_BOT_AUTH !== "1" && requireConfig(env).humanRepos.length && isHumanRepo(resolveTarget(named, { env }), readConfig(env))) return 0;
+      const owner = named?.owner ?? ownerFromCwd(process.cwd(), env);
       out(`${await client().token(owner)}\n`);
+      return 0;
+    }
+    case "git-account": {
+      // Called by the git shim when the config has humanRepos.
+      const { gitOptions, url } = parseGitArgs(args[0] === "--" ? args.slice(1) : args);
+      out(isHumanRepo(resolveTarget(url, { env, gitOptions }), requireConfig(env)) ? "human\n" : "bot\n");
       return 0;
     }
     case "identity": {

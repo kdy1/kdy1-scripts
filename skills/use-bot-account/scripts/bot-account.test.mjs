@@ -26,12 +26,12 @@ if (command === "activate") {
   if (process.env.FAKE_NO_SHIMS) { print({ active: false, reason: "the gh and git shims are not first in PATH" }); process.exit(0); }
   const i = args.indexOf("--repo");
   fs.writeFileSync(marker, i >= 0 ? args[i + 1] : "");
-  print({ active: true, threadKey: "t3-x", login: ${JSON.stringify(BOT.login)}, email: ${JSON.stringify(BOT.email)}, repo: i >= 0 ? args[i + 1] : null });
+  print({ active: true, humanRepo: !!process.env.FAKE_HUMAN_REPO, threadKey: "t3-x", login: ${JSON.stringify(BOT.login)}, email: ${JSON.stringify(BOT.email)}, repo: i >= 0 ? args[i + 1] : null });
 } else if (command === "deactivate") {
   fs.rmSync(marker, { force: true });
   print({ active: false, threadKey: "t3-x" });
 } else if (command === "status") {
-  print({ configured: true, active: fs.existsSync(marker), login: ${JSON.stringify(BOT.login)}, installations });
+  print({ configured: true, humanRepo: !!process.env.FAKE_HUMAN_REPO, active: fs.existsSync(marker), login: ${JSON.stringify(BOT.login)}, installations });
 } else if (command === "whoami") {
   process.stdout.write("human\\n");
 } else if (command === "identity") {
@@ -90,7 +90,25 @@ test("activate uses the repository of the working directory", (t) => {
   git("remote", "add", "origin", "https://github.com/owner/repo.git");
   const r = call(["activate"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.json, { active: true, threadKey: "t3-x", login: BOT.login, email: BOT.email, humanLogin: "human", repo: "owner/repo", installations: ["owner"] });
+  assert.deepEqual(r.json, { active: true, threadKey: "t3-x", login: BOT.login, email: BOT.email, humanLogin: "human", repo: "owner/repo", humanRepo: false, installations: ["owner"] });
+});
+
+test("a human repository needs no installation and keeps the human commits", (t) => {
+  const { git, call } = fixture(t);
+  const env = { FAKE_HUMAN_REPO: "1" };
+  const r = call(["activate", "--repo", "elsewhere/repo"], env);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.json.active, true);
+  assert.equal(r.json.humanRepo, true);
+  commit(git, "base", human);
+  git("tag", "base");
+  commit(git, "one", human);
+  const check = call(["check-commits", "base..HEAD"], env);
+  assert.equal(check.status, 0, check.stderr);
+  assert.deepEqual(check.json, { ok: true, humanRepo: true, range: "base..HEAD", notBot: [] });
+  const reauthor = call(["reauthor", "base"], env);
+  assert.equal(reauthor.status, 2);
+  assert.match(reauthor.stderr, /keeps the human account/);
 });
 
 test("activate reports a missing tool without failing", (t) => {

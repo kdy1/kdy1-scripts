@@ -24,7 +24,9 @@ activate registers the current agent thread with gh-bot-auth. Without --repo,
 the repository is the one in the working directory. check-commits uses
 @{upstream}..HEAD when no range is given. reauthor makes the bot the author
 and committer of each commit in <base>..HEAD; it works only in an active
-thread, on a clean worktree, and on commits that are on no remote.
+thread, on a clean worktree, and on commits that are on no remote. In a
+repository that humanRepos of the gh-bot-auth config names, the human account
+stays in use: check-commits checks nothing, and reauthor refuses to run.
 `;
 
 class UsageError extends Error {}
@@ -122,7 +124,8 @@ export function activate({ repo, env = process.env } = {}) {
   const status = json(botAuth(env, ["status", "--json"]).stdout, "gh-bot-auth status");
   const owner = target?.split("/")[0];
   const installations = status.installations ?? [];
-  if (owner && !installations.some((x) => x.toLowerCase() === owner.toLowerCase())) {
+  const humanRepo = result.humanRepo === true;
+  if (owner && !humanRepo && !installations.some((x) => x.toLowerCase() === owner.toLowerCase())) {
     return inactive({ reason: `the GitHub App is not installed for ${owner}`, login: result.login, installations });
   }
   const humanLogin = botAuth(env, ["whoami", "--human"]).stdout.trim();
@@ -133,6 +136,7 @@ export function activate({ repo, env = process.env } = {}) {
     email: result.email,
     humanLogin,
     repo: target,
+    humanRepo,
     installations,
     ...(warnings.length ? { warnings } : {}),
   };
@@ -155,6 +159,8 @@ export function checkCommits({ range, env = process.env } = {}) {
     if (upstream.status !== 0) throw new UsageError("The branch has no upstream. Give the range to push, for example origin/main..HEAD");
     range = "@{upstream}..HEAD";
   }
+  // The commits of a human repository have the human as author.
+  if (status({ env }).humanRepo) return { ok: true, humanRepo: true, range, notBot: [] };
   const identity = json(botAuth(env, ["identity"]).stdout, "gh-bot-auth identity");
   const sep = "\x1f";
   const log = run("git", ["log", "--no-show-signature", `--format=%H${sep}%an${sep}%ae${sep}%cn${sep}%ce${sep}%s`, range, "--"], gitEnv(env));
@@ -173,7 +179,9 @@ const lines = (text) => text.split("\n").filter(Boolean);
 
 export function reauthor({ base, env = process.env } = {}) {
   if (!base) throw new UsageError("Give the base of the commits to change, for example origin/main");
-  if (!status({ env }).active) throw new Error("The bot account is not active in this thread. Run activate first");
+  const current = status({ env });
+  if (!current.active) throw new Error("The bot account is not active in this thread. Run activate first");
+  if (current.humanRepo) throw new Error("gh-bot-auth keeps the human account for this repository. Do not re-author its commits");
   const read = (args) => run("git", args, gitEnv(env)).stdout;
   if (read(["status", "--porcelain", "--untracked-files=no"]).trim()) throw new Error("The worktree has uncommitted changes");
   const range = `${base}..HEAD`;

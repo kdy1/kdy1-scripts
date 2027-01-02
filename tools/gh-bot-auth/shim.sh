@@ -3,8 +3,9 @@
 #
 # Link this file as `gh` and as `git` in a directory that comes before the
 # real gh and git in PATH. In a thread that `gh-bot-auth activate` registered,
-# the shim runs the real command as the GitHub App bot. In all other cases it
-# runs the real command unchanged. Keep it compatible with bash 3.2.
+# the shim runs the real command as the GitHub App bot, unless the command is
+# for a repository in humanRepos of the config. In all other cases it runs the
+# real command unchanged. Keep it compatible with bash 3.2.
 
 name=${0##*/}
 
@@ -57,9 +58,23 @@ gh)
     if [ -n "$token" ]; then
         GH_TOKEN=$token GH_BOT_AUTH_ACTIVE=1 exec "$real" "$@"
     fi
-    exec "$real" "$@"
+    # The commands that gh starts must use the same account as gh.
+    GH_BOT_AUTH=0 exec "$real" "$@"
     ;;
 git)
+    # Start Node.js for each git command only when the config has humanRepos.
+    config=${GH_BOT_AUTH_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/gh-bot-auth/config.json}
+    if [ "${GH_BOT_AUTH:-}" != 1 ] && [ -r "$config" ]; then
+        case $(<"$config") in
+        *'"humanRepos"'*)
+            account=$(gh-bot-auth git-account -- "$@") || exit
+            if [ "$account" = human ]; then
+                # A credential helper can call gh, which must use the same account.
+                GH_BOT_AUTH=0 exec "$real" "$@"
+            fi
+            ;;
+        esac
+    fi
     identity=${XDG_STATE_HOME:-$HOME/.local/state}/gh-bot-auth/identity
     if [ ! -s "$identity" ]; then
         gh-bot-auth identity --shell >/dev/null || exit

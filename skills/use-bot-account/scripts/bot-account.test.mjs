@@ -49,7 +49,7 @@ function fixture(t, { withTool = true } = {}) {
   const repo = join(dir, "repo");
   mkdirSync(repo);
   const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, FAKE_DIR: dir, GH_BOT_AUTH: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-  for (const name of ["CODEX_THREAD_ID", "T3CODE_THREAD_ID", "GIT_CONFIG_COUNT", "GH_REPO"]) delete env[name];
+  for (const name of ["CODEX_THREAD_ID", "T3CODE_THREAD_ID", "OPENCODE_SESSION_ID", "GIT_CONFIG_COUNT", "GH_REPO"]) delete env[name];
   const git = (...args) => {
     const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", env });
     assert.equal(r.status, 0, r.stderr);

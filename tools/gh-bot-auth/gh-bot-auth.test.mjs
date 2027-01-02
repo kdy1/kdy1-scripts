@@ -48,6 +48,9 @@ test("threadKey prefers the Codex thread and makes a safe file name", () => {
   assert.equal(threadKey({ T3CODE_THREAD_ID: "thread:project:a-1:b-2" }), "t3-thread:project:a-1:b-2");
   assert.equal(threadKey({ T3CODE_THREAD_ID: "thread:delegated-task:command%3Amcp%3Aa-1" }), "t3-thread:delegated-task:command_3Amcp_3Aa-1");
   assert.equal(threadKey({ T3CODE_THREAD_ID: "../x" }), "t3-.._x");
+  assert.equal(threadKey({ OPENCODE_SESSION_ID: "ses_abc-1" }), "opencode-ses_abc-1");
+  assert.equal(threadKey({ T3CODE_THREAD_ID: "t", OPENCODE_SESSION_ID: "ses" }), "t3-t");
+  assert.equal(threadKey({ OPENCODE_SESSION_ID: "../x" }), "opencode-.._x");
   assert.equal(threadKey({}), null);
 });
 
@@ -133,7 +136,7 @@ test("git-credential answers only for https://github.com, with the owner of the 
 test("activate reports inactive without configuration or a thread", scratch(async ({ env }) => {
   let out = "";
   await main(["activate"], { env, out: (s) => { out += s; } });
-  assert.deepEqual(JSON.parse(out), { active: false, reason: "no CODEX_THREAD_ID or T3CODE_THREAD_ID" });
+  assert.deepEqual(JSON.parse(out), { active: false, reason: "no CODEX_THREAD_ID, T3CODE_THREAD_ID, or OPENCODE_SESSION_ID" });
   out = "";
   await main(["activate"], { env: { ...env, T3CODE_THREAD_ID: "a", GH_BOT_AUTH_CONFIG: "/nonexistent" }, out: (s) => { out += s; } });
   assert.deepEqual(JSON.parse(out), { active: false, reason: "not configured" });
@@ -171,6 +174,13 @@ test("the shims pass through outside a registered thread and use the bot inside 
   assert.equal(run("git", ["push"], { ...thread, GIT_CONFIG_COUNT: "1" }), "git author=99+my-bot[bot]@users.noreply.github.com count=8 args=push");
   assert.equal(run("gh", ["pr", "list", "-R", "Org/r"], { ...thread, GH_BOT_AUTH: "0" }), "gh token=none args=pr list -R Org/r");
   assert.equal(run("gh", ["pr", "list"], { CODEX_THREAD_ID: "other" }), "gh token=none args=pr list");
+
+  // An OpenCode session is a thread key too.
+  const opencode = { OPENCODE_SESSION_ID: "ses_abc" };
+  assert.equal(run("gh", ["pr", "list", "-R", "Org/r"], opencode), "gh token=none args=pr list -R Org/r");
+  writeFileSync(join(state, "threads", threadKey(opencode)), JSON.stringify({ repo: "Org/r" }));
+  assert.equal(run("gh", ["pr", "list", "-R", "Org/r"], opencode), "gh token=cached-2 args=pr list -R Org/r");
+  assert.equal(run("git", ["push"], opencode), "git author=99+my-bot[bot]@users.noreply.github.com count=7 args=push");
 
   // A delegated T3 Code thread id has characters that the key replaces.
   const delegated = { T3CODE_THREAD_ID: "thread:delegated-task:command%3Amcp%3Ab" };

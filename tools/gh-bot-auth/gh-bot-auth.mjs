@@ -24,7 +24,8 @@ const help = `Usage:
   gh-bot-auth git-credential <get|store|erase>
 
 activate registers the current agent thread (CODEX_THREAD_ID, else
-T3CODE_THREAD_ID). In a registered thread, the gh and git shims use the bot.
+T3CODE_THREAD_ID, else OPENCODE_SESSION_ID). In a registered thread, the
+gh and git shims use the bot.
 GH_BOT_AUTH=1 forces the bot and GH_BOT_AUTH=0 forces the normal account.
 `;
 
@@ -43,12 +44,13 @@ export function paths(env = process.env) {
 }
 
 // The thread key is the innermost agent thread: a Codex thread (also a Codex
-// subagent) has its own CODEX_THREAD_ID, and Claude Code subagents share the
-// T3CODE_THREAD_ID of their T3 Code thread. The key is a file name, so each
+// subagent) has its own CODEX_THREAD_ID, an OpenCode session (also an OpenCode
+// subagent) has its own OPENCODE_SESSION_ID, and Claude Code subagents share
+// the T3CODE_THREAD_ID of their T3 Code thread. The key is a file name, so each
 // character that is not safe in a file name becomes "_". T3 Code ids contain
 // such characters, for example thread:delegated-task:command%3Amcp%3A<uuid>.
 export function threadKey(env = process.env) {
-  for (const [prefix, name] of [["codex", "CODEX_THREAD_ID"], ["t3", "T3CODE_THREAD_ID"]]) {
+  for (const [prefix, name] of [["codex", "CODEX_THREAD_ID"], ["t3", "T3CODE_THREAD_ID"], ["opencode", "OPENCODE_SESSION_ID"]]) {
     const id = env[name];
     if (id) return `${prefix}-${id.replace(/[^A-Za-z0-9._:-]/g, "_")}`;
   }
@@ -335,7 +337,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
       const key = threadKey(env);
       const repo = option("--repo") ?? null;
       if (repo && !/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new Error("--repo must be OWNER/REPO");
-      const reason = !config ? "not configured" : !key ? "no CODEX_THREAD_ID or T3CODE_THREAD_ID" : null;
+      const reason = !config ? "not configured" : !key ? "no CODEX_THREAD_ID, T3CODE_THREAD_ID, or OPENCODE_SESSION_ID" : null;
       if (reason) { out(`${JSON.stringify({ active: false, reason })}\n`); return 0; }
       const c = client();
       const identity = await c.identity();

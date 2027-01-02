@@ -28,13 +28,13 @@ export const TIER_CANDIDATES = {
     { providerInstanceId: 'antigravity', model: 'gemini-4-carbon', options: { thought_level: 'high' } },
   ],
   standard: [
-    { providerInstanceId: 'omp', model: 'cloudflare-coding/dynamic/deepseek-v4.1-flash', options: { thinking: 'high' } },
+    { providerInstanceId: 'opencode', model: 'cloudflare-coding/dynamic/deepseek-v4.1-flash', options: { variant: 'high' } },
     { providerInstanceId: 'codex', model: 'dynamic/deepseek-v4.1-flash', options: { reasoningEffort: 'high' } },
     { providerInstanceId: 'codex', model: 'gpt-6-luna', options: { reasoningEffort: 'xhigh' } },
     { providerInstanceId: 'claudeAgent', model: 'claude-haiku-5-5', options: { effort: 'high' } },
   ],
   simple: [
-    { providerInstanceId: 'omp', model: 'cloudflare-coding/dynamic/deepseek-v4.1-flash', options: { thinking: 'low' } },
+    { providerInstanceId: 'opencode', model: 'cloudflare-coding/dynamic/deepseek-v4.1-flash', options: { variant: 'low' } },
     { providerInstanceId: 'codex', model: 'dynamic/deepseek-v4.1-flash', options: { reasoningEffort: 'low' } },
     { providerInstanceId: 'claudeAgent', model: 'claude-haiku-5-5', options: { effort: 'medium' } },
     { providerInstanceId: 'codex', model: 'gpt-6-luna', options: { reasoningEffort: 'medium' } },

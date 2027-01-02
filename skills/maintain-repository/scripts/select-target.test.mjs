@@ -45,6 +45,15 @@ const fullCatalog = (overrides = {}) => ({
       ],
     },
     {
+      providerInstanceId: 'opencode',
+      driverKind: 'opencode',
+      canRunChildTask: true,
+      canRunCrossProviderChildTask: true,
+      models: [
+        { id: 'cloudflare-coding/dynamic/deepseek-v4.1-flash', options: [{ id: 'variant', values: ['t3:default', 'low', 'medium', 'high'] }] },
+      ],
+    },
+    {
       providerInstanceId: 'omp',
       driverKind: 'acpRegistry',
       canRunChildTask: true,
@@ -68,21 +77,22 @@ test('selectAllTargets picks tiered defaults and cross-model verifiers', () => {
   assert.equal(result.tiers.complex.useNative, false);
 
   assert.deepEqual(result.tiers.standard.target, {
-    providerInstanceId: 'omp',
+    providerInstanceId: 'opencode',
     model: 'cloudflare-coding/dynamic/deepseek-v4.1-flash',
-    options: { thinking: 'high' },
+    options: { variant: 'high' },
   });
   assert.deepEqual(result.tiers.simple.target, {
-    providerInstanceId: 'omp',
+    providerInstanceId: 'opencode',
     model: 'cloudflare-coding/dynamic/deepseek-v4.1-flash',
-    options: { thinking: 'low' },
+    options: { variant: 'low' },
   });
 
   // Verifier for complex picks standard default (different model family).
+  assert.equal(result.verifiers.forComplex.target.providerInstanceId, 'opencode');
   assert.equal(result.verifiers.forComplex.target.model, 'cloudflare-coding/dynamic/deepseek-v4.1-flash');
   assert.equal(result.verifiers.forComplex.crossModel, true);
 
-  // Verifier for standard/simple skips both omp and codex deepseek-v4.1-flash and picks gpt-6-luna.
+  // Verifier for standard/simple skips the opencode and codex deepseek-v4.1-flash candidates and picks gpt-6-luna.
   assert.deepEqual(result.verifiers.forStandard.target, {
     providerInstanceId: 'codex',
     model: 'gpt-6-luna',
@@ -95,7 +105,7 @@ test('selectAllTargets picks tiered defaults and cross-model verifiers', () => {
 test('falls back to the next eligible provider when preferred providers are disabled', () => {
   const catalog = fullCatalog({
     providers: fullCatalog().providers.map(p =>
-      p.providerInstanceId === 'codex' || p.providerInstanceId === 'omp'
+      p.providerInstanceId === 'codex' || p.providerInstanceId === 'opencode'
         ? { ...p, canRunChildTask: false }
         : p,
     ),
@@ -182,7 +192,7 @@ test('modelFamily normalizes provider prefixes and CLI reads saved JSON file', (
     writeFileSync(file, JSON.stringify(fullCatalog()));
     const single = main([file, '--tier', 'simple']);
     assert.equal(single.tier, 'simple');
-    assert.equal(single.target.options.thinking, 'low');
+    assert.equal(single.target.options.variant, 'low');
 
     const all = main([file, '--all']);
     assert.equal(all.tiers.complex.target.model, 'gpt-6.2-sol');

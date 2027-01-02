@@ -39,6 +39,8 @@ case ${GH_BOT_AUTH:-} in
         key=codex-$CODEX_THREAD_ID
     elif [ -n "${T3CODE_THREAD_ID:-}" ]; then
         key=t3-$T3CODE_THREAD_ID
+    elif [ -n "${OPENCODE_SESSION_ID:-}" ]; then
+        key=opencode-$OPENCODE_SESSION_ID
     fi
     key=${key//[!A-Za-z0-9._:-]/_}
     if [ -n "$key" ] && [ -f "${XDG_STATE_HOME:-$HOME/.local/state}/gh-bot-auth/threads/$key" ]; then

@@ -65,7 +65,7 @@ Activate again when the task moves to a repository of another owner. The registr
 `gh-bot-auth` registers one agent thread:
 
 - **Claude Code subagents** (the `Agent` tool) share the thread of their parent, so they use the bot.
-- **Codex subagents and T3 Code `delegate_task` children** have their own thread. Start each brief with this rule:
+- **Codex subagents, OpenCode subagents, and T3 Code `delegate_task` children** have their own thread. Start each brief with this rule:
 
   > Run `gh-bot-auth activate --repo OWNER/REPO` as your first command, before any commit, push, or GitHub read or write. If it does not report `active: true`, stop and report the output. Do not use the T3 Code `pull_request_*`, `create_issue`, `comment_on_issue`, or `set_issue_state` tools for GitHub writes; use `gh`.
 

@@ -7,7 +7,7 @@ To use the bot in any agent thread on request, invoke the [`use-bot-account`](..
 T3 Code scheduled tasks and subagents do not let you set environment variables. Thus `gh-bot-auth` selects the account per agent thread:
 
 - A shim (`shim.sh`) replaces `gh` and `git` in `PATH`. It does a check for each command: if the current thread is registered, it gives the bot credentials to the real command. If not, it runs the real command unchanged.
-- `gh-bot-auth activate` registers the current thread. The thread is the Codex thread (`CODEX_THREAD_ID`) when it is set, else the T3 Code thread (`T3CODE_THREAD_ID`). Claude Code subagents share the thread of their parent. Codex subagents have their own threads, so each one must run `activate` itself.
+- `gh-bot-auth activate` registers the current thread. The thread is the Codex thread (`CODEX_THREAD_ID`) when it is set, else the T3 Code thread (`T3CODE_THREAD_ID`), else the OpenCode session (`OPENCODE_SESSION_ID`). Claude Code subagents share the thread of their parent. Codex and OpenCode subagents have their own threads, so each one must run `activate` itself.
 
 In a registered thread:
 
